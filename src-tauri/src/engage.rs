@@ -625,8 +625,11 @@ pub async fn act(ctx: &ToolCtx<'_>, args: &Value) -> Result<String, String> {
         }
     }
     ctx.host.step(&format!("Using {} (Esc to stop)", title.chars().take(40).collect::<String>()));
+    ctx.host.log(&format!("window_act: start {} step(s) on hwnd={hwnd}", actions.len()));
     crate::clickpath::reset();
-    let Driven { done: count, stop, retries } = run_batch(hwnd, &look, &actions).await;
+    let lower_guard = ctx.host.lower_for_control(look.frame);
+    let Driven { done: count, stop, retries } = run_batch(hwnd, &look, &actions, ctx.host).await;
+    drop(lower_guard);
     let total = actions.len();
     // v0.9.5.4: the user pressed Escape or took the mouse: say so plainly so Grok stops.
     let by_user = matches!(stop.as_deref(), Some(INTERRUPTED) | Some(USER_TOOK_MOUSE));
@@ -723,7 +726,7 @@ where
 }
 
 /// Run the steps in chunks, re-checking the window between chunks and retrying a focus hiccup.
-async fn run_batch(hwnd: isize, look: &Look, actions: &[Action]) -> Driven {
+async fn run_batch(hwnd: isize, look: &Look, actions: &[Action], host: &dyn crate::tools::Host) -> Driven {
     let started = Instant::now();
     let home = input::cursor();
     let look = *look;
@@ -732,7 +735,7 @@ async fn run_batch(hwnd: isize, look: &Look, actions: &[Action]) -> Driven {
         |range| {
             let first = range.start == 0;
             let steps: &[Action] = &actions[range];
-            run_steps(hwnd, look, steps, started, first)
+            run_steps(hwnd, look, steps, started, first, host)
         },
         || recover(hwnd, look),
     )
@@ -767,7 +770,7 @@ async fn recover(hwnd: isize, look: Look) -> bool {
 
 /// One chunk. Every step keeps the full checks: time cap, nothing else in front, focus for keys,
 /// and each point on the window itself.
-async fn run_steps(hwnd: isize, look: Look, actions: &[Action], started: Instant, first: bool) -> Result<usize, Stop> {
+async fn run_steps(hwnd: isize, look: Look, actions: &[Action], started: Instant, first: bool, host: &dyn crate::tools::Host) -> Result<usize, Stop> {
     if !first {
         // Between chunks: the window must still be there, in the same place.
         if !crate::winctx::usable_target(hwnd) {
@@ -778,6 +781,9 @@ async fn run_steps(hwnd: isize, look: Look, actions: &[Action], started: Instant
         }
     }
     let focused = input::focus(hwnd);
+    if first {
+        host.log(&format!("window_act: focus={focused} front={} target={hwnd}", input::front()));
+    }
     // v0.9.5.4: Escape is checked before every step (and every 25 ms in waits and holds).
     let out = crate::clickpath::run_sequence(
         actions.len(),

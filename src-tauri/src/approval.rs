@@ -125,6 +125,63 @@ pub fn raise_for_approval(app: &tauri::AppHandle) {
     let _ = window.set_focus();
 }
 
+/// Restores `always_on_top(true)` on Sidekix windows that were temporarily lowered during
+/// macOS `window_act` so the target window could rise cleanly in front of Sidekix's chat panel.
+#[cfg(target_os = "macos")]
+pub struct ControlLowerGuard {
+    app: tauri::AppHandle,
+    labels: Vec<String>,
+}
+
+#[cfg(target_os = "macos")]
+impl Drop for ControlLowerGuard {
+    fn drop(&mut self) {
+        use tauri::Manager;
+        for label in &self.labels {
+            if let Some(win) = self.app.get_webview_window(label) {
+                let _ = win.set_always_on_top(true);
+            }
+        }
+    }
+}
+
+/// On macOS, Sidekix's floating chat/approval window and crew buddies sit at NSWindow level 5
+/// (above normal app windows at level 0). When one overlaps the target window's physical frame,
+/// temporarily drop its `always_on_top` flag before focusing the target so clicks and scrolls
+/// land directly on the target window instead of being blocked by Sidekix's own window.
+#[cfg(target_os = "macos")]
+pub fn lower_overlapping_for_control(app: &tauri::AppHandle, target: (i32, i32, i32, i32)) -> ControlLowerGuard {
+    use tauri::Manager;
+    let (tl, tt, tr, tb) = target;
+    let mut labels = Vec::new();
+    for (label, win) in app.webview_windows() {
+        if label == "meld" || label == "tip" {
+            continue;
+        }
+        if !win.is_visible().unwrap_or(false) {
+            continue;
+        }
+        let overlaps = match (win.outer_position(), win.outer_size()) {
+            (Ok(pos), Ok(sz)) => {
+                let wl = pos.x;
+                let wt = pos.y;
+                let wr = pos.x + sz.width as i32;
+                let wb = pos.y + sz.height as i32;
+                wl < tr && wr > tl && wt < tb && wb > tt
+            }
+            _ => label == "main",
+        };
+        if overlaps {
+            let _ = win.set_always_on_top(false);
+            labels.push(label);
+        }
+    }
+    if !labels.is_empty() {
+        std::thread::sleep(Duration::from_millis(30));
+    }
+    ControlLowerGuard { app: app.clone(), labels }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

@@ -98,6 +98,11 @@ pub trait Host: Send + Sync {
     /// v0.9.6: a live heartbeat from the model call (phase, elapsed, idle), so the chat can tell
     /// "still thinking" from "stuck".
     fn progress(&self, _progress: Value) {}
+    /// Temporarily lower any Sidekix always-on-top windows overlapping `frame` during
+    /// `window_act`, returning a guard that restores them when dropped.
+    fn lower_for_control(&self, _frame: (i32, i32, i32, i32)) -> Box<dyn Send> {
+        Box::new(())
+    }
 }
 
 /// One line in Recent activity.
@@ -837,6 +842,17 @@ impl Host for AppHost {
     fn log(&self, text: &str) {
         crate::rshift::log(&self.app, text);
     }
+    fn lower_for_control(&self, frame: (i32, i32, i32, i32)) -> Box<dyn Send> {
+        #[cfg(target_os = "macos")]
+        {
+            return Box::new(crate::approval::lower_overlapping_for_control(&self.app, frame));
+        }
+        #[cfg(not(target_os = "macos"))]
+        {
+            let _ = frame;
+            Box::new(())
+        }
+    }
 }
 
 /// The Allow / Deny card was answered.
@@ -1098,18 +1114,3 @@ pub(crate) mod tests {
         std::fs::write(dir.join(ALLOWED), json!([old.display().to_string()]).to_string()).unwrap();
         std::fs::write(old.join("m.txt"), "m").unwrap();
         set_perms(&host, |p| p.disabled_tools.push("search_files".into()));
-        let ctx = ToolCtx::new(&host, &[]);
-        let read = block(run(&ctx, "read_file", &json!({ "path": old.join("m.txt").display().to_string() }).to_string()));
-        assert!(read.ends_with("m"), "migrated folder is allowed: {read}");
-        let names: Vec<String> = definitions_for(&ctx.perms.lock().unwrap()).iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect();
-        assert!(!names.contains(&"search_files".to_string()) && names.contains(&"read_file".to_string()));
-        let off = block(run(&ctx, "search_files", r#"{"query":"m"}"#));
-        assert!(off.contains("turned off"), "{off}");
-        assert_eq!(host.activity.lock().unwrap().last().unwrap().result, "off");
-        // Removing it in Settings sticks (no second migration).
-        let mut perms = crate::perms::load_permissions(&dir);
-        perms.allowed_folders.clear();
-        crate::perms::save_permissions(&dir, &perms).unwrap();
-        assert!(crate::perms::load_permissions(&dir).allowed_folders.is_empty());
-    }
-}

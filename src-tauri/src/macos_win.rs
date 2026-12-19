@@ -10,7 +10,7 @@
 
 use std::collections::VecDeque;
 use std::ffi::{CStr, c_char, c_void};
-use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicIsize, AtomicU32, AtomicU64, Ordering};
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -580,6 +580,14 @@ pub fn front_target_skipping(skip: &[&str]) -> Option<isize> {
 
 // ---- Accessibility (AXUIElement) helpers ----
 
+fn ax_set_timeout(el: AXUIElementRef, secs: f32) {
+    if !el.is_null() {
+        unsafe {
+            let _ = AXUIElementSetMessagingTimeout(el, secs);
+        }
+    }
+}
+
 fn ax_copy_attr(el: AXUIElementRef, attr: &str) -> Option<CfOwned> {
     let k = cf_str(attr)?;
     let mut val: CFTypeRef = std::ptr::null();
@@ -620,7 +628,7 @@ fn find_ax_window(info: &WinInfo) -> Option<CfOwned> {
         return None;
     }
     let app = CfOwned::new(unsafe { AXUIElementCreateApplication(info.pid) })?;
-    unsafe { AXUIElementSetMessagingTimeout(app.as_ptr(), 0.4) };
+    ax_set_timeout(app.as_ptr(), 0.8);
     let wins = ax_copy_attr(app.as_ptr(), "AXWindows")?;
     unsafe {
         if CFGetTypeID(wins.as_ptr()) != CFArrayGetTypeID() {
@@ -635,7 +643,10 @@ fn find_ax_window(info: &WinInfo) -> Option<CfOwned> {
             }
             let mut wid: u32 = 0;
             if _AXUIElementGetWindow(item, &mut wid) == K_AX_ERROR_SUCCESS && wid == info.wid {
-                return retain_cf(item);
+                if let Some(owned) = retain_cf(item) {
+                    ax_set_timeout(owned.as_ptr(), 1.0);
+                    return Some(owned);
+                }
             }
             if fallback.is_none() {
                 if let (Some(p), Some(s)) = (ax_point(item, "AXPosition"), ax_size(item, "AXSize")) {
@@ -644,7 +655,7 @@ fn find_ax_window(info: &WinInfo) -> Option<CfOwned> {
                         && (s.width - info.bounds.size.width).abs() <= 4.0
                         && (s.height - info.bounds.size.height).abs() <= 4.0;
                     if close {
-                        fallback = retain_cf(item);
+                        fallback = retain_cf(item).inspect(|owned| ax_set_timeout(owned.as_ptr(), 1.0));
                     }
                 }
             }
@@ -925,6 +936,14 @@ pub fn configure_meld_window(ns_window: usize) {
         let send_usize: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) =
             std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
         send_usize(win, sel_beh, (1 << 6) | (1 << 8));
+
+        let sel_num = sel_registerName(c"windowNumber".as_ptr());
+        let get_num: unsafe extern "C" fn(*mut c_void, *mut c_void) -> isize =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let num = get_num(win, sel_num);
+        if num > 0 {
+            MELD_WID.store(num as u32, Ordering::Relaxed);
+        }
     }
 }
 
@@ -1015,6 +1034,7 @@ pub fn raise_window(hwnd: isize) {
     }
     let Some(info) = find_info(hwnd, true).or_else(|| find_info(hwnd, false)) else { return };
     let Some(win) = find_ax_window(&info) else { return };
+    ax_set_timeout(win.as_ptr(), 1.0);
     if let Some(action) = cf_str("AXRaise") {
         unsafe {
             let _ = AXUIElementPerformAction(win.as_ptr(), action.as_ptr());
@@ -1133,9 +1153,85 @@ const K_CG_EVENT_FLAG_COMMAND: u64 = 0x0010_0000;
 static INPUT_LEFT_DOWN: AtomicBool = AtomicBool::new(false);
 static INPUT_MOD_FLAGS: AtomicU64 = AtomicU64::new(0);
 static LAST_CLICK: Mutex<Option<(Instant, f64, f64, i64)>> = Mutex::new(None);
+static MELD_WID: AtomicU32 = AtomicU32::new(0);
 
-fn is_meld_overlay(w: &WinInfo, my_pid: i32) -> bool {
-    w.pid == my_pid && w.name == "Sidekix meld"
+fn is_clickthrough_own_window(w: &WinInfo, my_pid: i32) -> bool {
+    if w.pid != my_pid {
+        return false;
+    }
+    let meld_wid = MELD_WID.load(Ordering::Relaxed);
+    (meld_wid != 0 && w.wid == meld_wid)
+        || w.layer == 2
+        || w.name == "Sidekix meld"
+        || w.name == "Sidekix tip"
+}
+
+fn frontmost_app_pid() -> Option<i32> {
+    unsafe {
+        let cls = objc_getClass(c"NSWorkspace".as_ptr());
+        if cls.is_null() {
+            return None;
+        }
+        let sel_shared = sel_registerName(c"sharedWorkspace".as_ptr());
+        let get_obj: unsafe extern "C" fn(*mut c_void, *mut c_void) -> *mut c_void =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let ws = get_obj(cls, sel_shared);
+        if ws.is_null() {
+            return None;
+        }
+        let sel_front = sel_registerName(c"frontmostApplication".as_ptr());
+        let app = get_obj(ws, sel_front);
+        if app.is_null() {
+            return None;
+        }
+        let sel_pid = sel_registerName(c"processIdentifier".as_ptr());
+        let get_pid: unsafe extern "C" fn(*mut c_void, *mut c_void) -> i32 =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        let pid = get_pid(app, sel_pid);
+        if pid > 0 { Some(pid) } else { None }
+    }
+}
+
+/// Find the active focused window by consulting NSWorkspace.frontmostApplication first, so
+/// Sidekix's always-on-top floating windows (layer 5) never shadow the actually focused app
+/// (layer 0) in CGWindowListCopyWindowInfo's level-sorted output.
+fn front_window_candidate() -> Option<WinInfo> {
+    let my_pid = std::process::id() as i32;
+    let windows = list_windows(true);
+    if let Some(fpid) = frontmost_app_pid() {
+        if fpid == my_pid {
+            if let Some(w) = windows.iter().find(|w| {
+                w.pid == my_pid
+                    && !is_clickthrough_own_window(w, my_pid)
+                    && w.alpha > 0.01
+                    && w.bounds.size.width >= 60.0
+                    && w.bounds.size.height >= 40.0
+                    && w.name != "Sidekix crew"
+            }) {
+                return Some(w.clone());
+            }
+            if let Some(w) = windows.iter().find(|w| {
+                w.pid == my_pid
+                    && !is_clickthrough_own_window(w, my_pid)
+                    && w.alpha > 0.01
+                    && w.bounds.size.width >= 60.0
+                    && w.bounds.size.height >= 40.0
+            }) {
+                return Some(w.clone());
+            }
+        } else if let Some(w) = windows.iter().find(|w| {
+            w.pid == fpid
+                && w.wid != 0
+                && w.alpha > 0.01
+                && w.layer >= 0
+                && w.layer < 24
+                && w.bounds.size.width >= 60.0
+                && w.bounds.size.height >= 40.0
+        }) {
+            return Some(w.clone());
+        }
+    }
+    windows.into_iter().find(|w| is_usable_info(w, my_pid))
 }
 
 /// True if this CGWindowID belongs to Sidekix's own process.
@@ -1150,51 +1246,32 @@ pub fn is_ours(raw: isize) -> bool {
         .unwrap_or(false)
 }
 
-/// Frontmost visible non-meld window (including Sidekix's own non-meld windows like approval cards).
+/// Frontmost focused window (reflecting NSWorkspace.frontmostApplication, not floating z-order).
 pub fn front_window_id() -> isize {
-    let my_pid = std::process::id() as i32;
-    for w in list_windows(true) {
-        if w.wid == 0 || w.alpha <= 0.01 || is_shell_owner(&w.owner) || is_meld_overlay(&w, my_pid) {
-            continue;
-        }
-        if w.pid == my_pid && w.bounds.size.width >= 60.0 && w.bounds.size.height >= 40.0 {
-            return w.wid as isize;
-        }
-        if is_usable_info(&w, my_pid) {
-            return w.wid as isize;
-        }
-    }
-    0
+    front_window_candidate().map(|w| w.wid as isize).unwrap_or(0)
 }
 
-/// Frontmost visible non-meld window info for dialogs.rs: (hwnd, title, process, ours).
+/// Frontmost focused window info for dialogs.rs: (hwnd, title, process, ours).
 pub fn front_window_info() -> Option<(isize, String, String, bool)> {
     let my_pid = std::process::id() as i32;
-    for w in list_windows(true) {
-        if w.wid == 0 || w.alpha <= 0.01 || is_shell_owner(&w.owner) || is_meld_overlay(&w, my_pid) {
-            continue;
-        }
-        if w.pid == my_pid && w.bounds.size.width >= 60.0 && w.bounds.size.height >= 40.0 {
-            let t = if !w.name.trim().is_empty() { w.name } else { w.owner.clone() };
-            return Some((w.wid as isize, t, w.owner, true));
-        }
-        if is_usable_info(&w, my_pid) {
-            let (t, p) = describe(w.wid as isize);
-            return Some((w.wid as isize, t, p, false));
-        }
+    let w = front_window_candidate()?;
+    if w.pid == my_pid {
+        let t = if !w.name.trim().is_empty() { w.name } else { w.owner.clone() };
+        return Some((w.wid as isize, t, w.owner, true));
     }
-    None
+    let (t, p) = describe(w.wid as isize);
+    Some((w.wid as isize, t, p, false))
 }
 
-/// Frontmost visible non-meld window covering physical pixel (px, py).
-/// Returns Sidekix's own non-meld window if it covers that point so engage never clicks Sidekix.
+/// Frontmost visible non-click-through window covering physical pixel (px, py).
+/// Returns Sidekix's own interactive window if it covers that point so engage never clicks Sidekix.
 pub fn window_at_point(px: i32, py: i32) -> isize {
     let my_pid = std::process::id() as i32;
     let s = main_scale().max(1.0);
     let lx = px as f64 / s;
     let ly = py as f64 / s;
     for w in list_windows(true) {
-        if w.wid == 0 || w.alpha <= 0.01 || is_shell_owner(&w.owner) || is_meld_overlay(&w, my_pid) {
+        if w.wid == 0 || w.alpha <= 0.01 || is_shell_owner(&w.owner) || is_clickthrough_own_window(&w, my_pid) {
             continue;
         }
         let b = w.bounds;
@@ -1206,8 +1283,6 @@ pub fn window_at_point(px: i32, py: i32) -> isize {
             continue;
         }
         if w.pid == my_pid {
-            // Ignore the tiny companion orb when checking whether a non-meld Sidekix window blocks
-            // a click, unless it's actually covering the point (which it does — better safe!).
             return w.wid as isize;
         }
         if is_usable_info(&w, my_pid) {
@@ -1219,6 +1294,9 @@ pub fn window_at_point(px: i32, py: i32) -> isize {
 
 /// Bring a window (and its owning macOS app) to the front for input.
 pub fn focus_window(hwnd: isize) -> bool {
+    if front_window_id() == hwnd {
+        return true;
+    }
     let Some(info) = find_info(hwnd, true).or_else(|| find_info(hwnd, false)) else {
         return false;
     };
@@ -1239,20 +1317,23 @@ pub fn focus_window(hwnd: isize) -> bool {
         }
     }
     raise_window(hwnd);
-    std::thread::sleep(Duration::from_millis(80));
+    // Poll briefly (up to ~240ms) for WindowServer activation to settle.
+    for attempt in 0..8 {
+        std::thread::sleep(Duration::from_millis(30));
+        let front = front_window_id();
+        if front == hwnd {
+            return true;
+        }
+        if attempt == 2 && frontmost_app_pid() == Some(info.pid) {
+            raise_window(hwnd);
+        }
+    }
     let front = front_window_id();
     if front == hwnd {
         return true;
     }
-    // Check if the same PID is now frontmost (some multi-window apps take an extra frame).
-    if let Some(finfo) = find_info(front, true) {
-        if finfo.pid == info.pid {
-            raise_window(hwnd);
-            std::thread::sleep(Duration::from_millis(30));
-            return front_window_id() == hwnd || finfo.pid == info.pid;
-        }
-    }
-    false
+    frontmost_app_pid() == Some(info.pid)
+        && find_info(front, true).is_some_and(|f| f.pid == info.pid)
 }
 
 fn current_cursor_logical() -> CGPoint {

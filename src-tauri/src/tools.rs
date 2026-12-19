@@ -1114,3 +1114,18 @@ pub(crate) mod tests {
         std::fs::write(dir.join(ALLOWED), json!([old.display().to_string()]).to_string()).unwrap();
         std::fs::write(old.join("m.txt"), "m").unwrap();
         set_perms(&host, |p| p.disabled_tools.push("search_files".into()));
+        let ctx = ToolCtx::new(&host, &[]);
+        let read = block(run(&ctx, "read_file", &json!({ "path": old.join("m.txt").display().to_string() }).to_string()));
+        assert!(read.ends_with("m"), "migrated folder is allowed: {read}");
+        let names: Vec<String> = definitions_for(&ctx.perms.lock().unwrap()).iter().filter_map(|d| d["name"].as_str().map(str::to_string)).collect();
+        assert!(!names.contains(&"search_files".to_string()) && names.contains(&"read_file".to_string()));
+        let off = block(run(&ctx, "search_files", r#"{"query":"m"}"#));
+        assert!(off.contains("turned off"), "{off}");
+        assert_eq!(host.activity.lock().unwrap().last().unwrap().result, "off");
+        // Removing it in Settings sticks (no second migration).
+        let mut perms = crate::perms::load_permissions(&dir);
+        perms.allowed_folders.clear();
+        crate::perms::save_permissions(&dir, &perms).unwrap();
+        assert!(crate::perms::load_permissions(&dir).allowed_folders.is_empty());
+    }
+}

@@ -84,12 +84,13 @@ fn container_from_mime(mime: &str) -> Option<AudioContainer> {
         Some(AudioContainer::Mp3)
     } else if mime.contains("mp4") || mime.contains("m4a") || mime.contains("aac") {
         Some(AudioContainer::Mp4)
+    } else if mime.contains("webm") || mime.contains("matroska") {
+        // Before the Opus check: WebM is usually "audio/webm;codecs=opus".
+        Some(AudioContainer::Webm)
     } else if mime.contains("ogg") || mime.contains("opus") {
         Some(AudioContainer::Ogg)
     } else if mime.contains("flac") {
         Some(AudioContainer::Flac)
-    } else if mime.contains("webm") || mime.contains("matroska") {
-        Some(AudioContainer::Webm)
     } else {
         None
     }
@@ -105,6 +106,111 @@ fn upload_format(bytes: &[u8], mime: &str) -> (&'static str, &'static str) {
 }
 
 /// The upload's file name for a recording type (kept for the MIME-only mapping).
+#[cfg(test)]
+fn stt_filename(mime: &str) -> &'static str {
+    container_from_mime(mime).unwrap_or(AudioContainer::Webm).upload_names().0
+}
+
+/// Smallest recording worth sending: anything tinier is an empty or cut-off capture.
+const MIN_RECORDING_BYTES: usize = 1024;
+
+#[tauri::command]
+pub async fn transcribe(app: tauri::AppHandle, audio_base64: String, mime: String) -> Result<String, String> {
+    let settings = settings::load(&app)?.normalized();
+    require_key(&settings)?;
+    let bytes = base64::engine::general_purpose::STANDARD
+        .decode(audio_base64.trim())
+        .map_err(|_| "The recording could not be read.".to_string())?;
+    if bytes.len() < MIN_RECORDING_BYTES {
+        return Err("The recording was empty or too short. Hold the talk key a little longer.".into());
+    }
+    if bytes.len() > 12_000_000 {
+        return Err("That recording is too long.".into());
+    }
+    // Label the upload by what the bytes actually are, so MP4/M4A or WAV audio is never sent as .webm.
+    let (filename, content_type) = upload_format(&bytes, &mime);
+    let part = reqwest::multipart::Part::bytes(bytes)
+        .file_name(filename)
+        .mime_str(content_type)
+        .map_err(|err| format!("Could not pack the recording: {err}"))?;
+    let form = reqwest::multipart::Form::new()
+        .text("model", STT_MODEL)
+        .part("file", part);
+
+    let response = client()?
+        .post(STT_URL)
+        .bearer_auth(&settings.api_key)
+        .header("user-agent", "Sidekix/0.9.5")
+        .multipart(form)
+        .send()
+        .await
+        .map_err(|err| {
+            eprintln!("Sidekix: speech-to-text failed: {err}");
+            "Couldn't reach xAI speech-to-text. Check your connection.".to_string()
+        })?;
+    let status = response.status();
+    let body = response.text().await.unwrap_or_default();
+    if !status.is_success() {
+        return Err(crate::chat::friendly_http_error(status.as_u16(), &body));
+    }
+    let value: serde_json::Value = serde_json::from_str(&body)
+        .map_err(|_| "xAI sent a transcript Sidekix could not read.".to_string())?;
+    let text = value
+        .get("text")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .to_string();
+    if text.is_empty() {
+        Err("No words were picked up. Try again a bit closer to the mic.".into())
+    } else {
+        Ok(text)
+    }
+}
+
+#[tauri::command]
+pub async fn speak(app: tauri::AppHandle, text: String) -> Result<String, String> {
+    let settings = settings::load(&app)?.normalized();
+    if settings.muted {
+        return Ok(String::new());
+    }
+    require_key(&settings)?;
+    let text = text.trim();
+    if text.is_empty() {
+        return Ok(String::new());
+    }
+    // A long answer is still in the chat. Speaking all of it would take a while.
+    let spoken: String = text.chars().take(1500).collect();
+    let response = client()?
+        .post(TTS_URL)
+        .bearer_auth(&settings.api_key)
+        .header("user-agent", "Sidekix/0.9.5")
+        .json(&serde_json::json!({
+            "text": spoken,
+            "voice_id": settings.voice_id,
+            "language": "en",
+        }))
+        .send()
+        .await
+        .map_err(|err| {
+            eprintln!("Sidekix: text-to-speech failed: {err}");
+            "Couldn't reach xAI text-to-speech.".to_string()
+        })?;
+    let status = response.status();
+    if !status.is_success() {
+        let body = response.text().await.unwrap_or_default();
+        return Err(crate::chat::friendly_http_error(status.as_u16(), &body));
+    }
+    let bytes = response
+        .bytes()
+        .await
+        .map_err(|_| "xAI's voice reply was cut off.".to_string())?;
+    if bytes.is_empty() {
+        return Err("xAI returned silent audio.".into());
+    }
+    Ok(base64::engine::general_purpose::STANDARD.encode(bytes))
+}
+
 #[cfg(test)]
 mod tests {
     use super::{sniff_container, stt_filename, upload_format, AudioContainer};
@@ -171,5 +277,6 @@ mod tests {
         assert_eq!(upload_format(&[0, 0, 0, 0], "audio/mp4"), ("speech.m4a", "audio/mp4"));
         assert_eq!(upload_format(&[0, 0, 0, 0], "audio/wav"), ("speech.wav", "audio/wav"));
         assert_eq!(upload_format(&[0, 0, 0, 0], ""), ("speech.webm", "audio/webm"));
+        assert_eq!(upload_format(&[0, 0, 0, 0], "audio/webm;codecs=opus"), ("speech.webm", "audio/webm"));
     }
 }

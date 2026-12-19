@@ -569,9 +569,6 @@ export default function App() {
   function answerAsk(key: number, decision: "allow" | "always" | "deny") {
     setPermAsks((list) => list.filter((ask) => ask.key !== key));
     void answerPermission(key, decision);
-    // Auto-collapse: after Allow, fold the chat back to the orb so the screen is clear while
-    // Sidekix works in the window. Other waiting cards keep the panel open.
-    if (decision !== "deny" && permAsks.every((ask) => ask.key === key)) collapseAfterPrompt();
   }
 
   // v0.9.5.3: "Allow all" / "Deny all" on the collapsed stack answers every waiting card once.
@@ -579,7 +576,6 @@ export default function App() {
     const keys = permAsks.map((ask) => ask.key);
     setPermAsks([]);
     for (const key of keys) void answerPermission(key, decision);
-    if (decision !== "deny") collapseAfterPrompt();
   }
 
   /** The files in a tab's Context tray that Grok can read (pictures go as images instead). */
@@ -911,7 +907,7 @@ export default function App() {
     text: string,
     image?: string | null,
     extra?: { apiContent: string; shotTitle: string; ctxId?: string },
-    opts?: { noResearch?: boolean; collapsePanel?: boolean },
+    opts?: { noResearch?: boolean },
   ) {
     const picture = image ?? null;
     const content = text.trim() || (picture ? "What do you see in this image?" : "");
@@ -926,8 +922,6 @@ export default function App() {
       return;
     }
     if (modeRef.current !== "chat") await show("chat");
-    // Auto-collapse: a spoken prompt shrinks the panel once it is on its way to Grok.
-    if (opts?.collapsePanel) collapseAfterPrompt();
     const tid = activeTabRef.current;
     streamTab.current = tid;
     step("send", "Sending to Grok");
@@ -1098,23 +1092,6 @@ export default function App() {
 
   const sendRef = useRef(sendText);
   sendRef.current = sendText;
-
-  // ---- Auto-collapse: sending a prompt (or clicking Allow) shrinks the big chat panel back to the
-  // orb, the same way the header's "Shrink to the orb" button does, so the screen is visible while
-  // Grok works. An Allow / Deny card that arrives while the panel is shrunk opens it again.
-  // Only those moments collapse it: if the user clicks the companion to reopen the chat while
-  // Sidekix is still working, it stays open until their next send or Allow.
-  function collapseAfterPrompt() {
-    if (modeRef.current !== "chat" || recording.current) return;
-    void show("orb");
-  }
-
-  /** The composer's Send / Enter: send, then shrink the panel (unless nothing was sent). */
-  function sendFromComposer() {
-    if (busyRef.current || (!draft.trim() && !attachment)) return;
-    void sendText(draft, attachment);
-    collapseAfterPrompt();
-  }
 
   /** Puts a captured window in the chat and asks Grok about it. */
   async function askAboutShot(shot: WindowShot, question: string | null, said?: string) {
@@ -1526,7 +1503,7 @@ export default function App() {
       }
       void stopped
         .then((audio) => transcribe(audio.base64, audio.mime))
-        .then((text) => sendRef.current(text, null, undefined, { collapsePanel: true }))
+        .then((text) => sendRef.current(text))
         .catch((err: unknown) => setError(errorText(err)));
     };
     track(listen<boolean>("ptt", (event) => {
@@ -1616,8 +1593,6 @@ export default function App() {
       listen<{ key: number; id: number; ask: Omit<PermissionAsk, "key" | "requestId"> }>("tool-permission", (event) => {
         const { key, id, ask } = event.payload;
         setPermAsks((list) => [...list.filter((other) => other.key !== key), { ...ask, key, requestId: id, askedAt: Date.now() }]);
-        // Auto-collapse: the card lives in the chat panel, so bring the panel back if it is shrunk.
-        if (modeRef.current !== "chat") void shotRef.current.show("chat");
       }),
     );
     track(
@@ -1930,7 +1905,7 @@ export default function App() {
               onStop={stopJob}
               onPreview={preview}
               onDraft={setDraft}
-              onSend={sendFromComposer}
+              onSend={() => void sendText(draft, attachment)}
               onClearAttachment={() => setAttachment(null)}
               quick={quickActions}
               tray={trays[activeTab] ?? EMPTY_TRAY}

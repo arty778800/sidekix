@@ -89,13 +89,42 @@ pub enum Action {
     Type { text: String },
     Key { combo: Combo, hold_ms: u64, repeat: u8 },
     Scroll { x: f64, y: f64, amount: i32 },
+    /// One step that scrolls continuously for a set time (a local loop, no extra model calls).
+    AutoScroll { x: Option<f64>, y: Option<f64>, down: bool, duration_ms: u64, speed: ScrollSpeed },
     Wait { ms: u64 },
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ScrollSpeed {
+    Slow,
+    Medium,
+    Fast,
+}
+
+impl ScrollSpeed {
+    fn label(self) -> &'static str {
+        match self {
+            ScrollSpeed::Slow => "slow",
+            ScrollSpeed::Medium => "medium",
+            ScrollSpeed::Fast => "fast",
+        }
+    }
+
+    /// Wheel notches per second of auto-scroll.
+    fn notches_per_sec(self) -> f64 {
+        match self {
+            ScrollSpeed::Slow => 3.0,
+            ScrollSpeed::Medium => 7.0,
+            ScrollSpeed::Fast => 14.0,
+        }
+    }
 }
 
 impl Action {
     fn point(&self) -> Option<(f64, f64)> {
         match self {
             Action::Click { x, y, .. } | Action::Drag { x, y, .. } | Action::Move { x, y } | Action::Scroll { x, y, .. } => Some((*x, *y)),
+            Action::AutoScroll { x: Some(x), y: Some(y), .. } => Some((*x, *y)),
             _ => None,
         }
     }
@@ -119,6 +148,9 @@ impl Action {
             }
             Action::Key { combo, repeat, .. } => if *repeat > 1 { format!("key {} ×{repeat}", combo.label) } else { format!("key {}", combo.label) },
             Action::Scroll { amount, .. } => format!("scroll {}", if *amount > 0 { "down" } else { "up" }),
+            Action::AutoScroll { down, duration_ms, speed, .. } => {
+                format!("auto-scroll {} for {} ({})", if *down { "down" } else { "up" }, secs_label(*duration_ms), speed.label())
+            }
             Action::Wait { ms } => format!("wait {ms} ms"),
         }
     }
@@ -146,7 +178,7 @@ pub fn act_parameters() -> Value {
                 "items": {
                     "type": "object",
                     "properties": {
-                        "type": { "type": "string", "enum": ["click", "double_click", "right_click", "drag", "move", "type", "key", "scroll", "wait"] },
+                        "type": { "type": "string", "enum": ["click", "double_click", "right_click", "drag", "move", "type", "key", "scroll", "auto_scroll", "wait"] },
                         "x": { "type": "number" },
                         "y": { "type": "number" },
                         "to_x": { "type": "number", "description": "drag: where to let go" },
@@ -156,6 +188,9 @@ pub fn act_parameters() -> Value {
                         "hold_ms": { "type": "integer", "description": "click or key: how long to hold it down (a held piano note), up to 3000" },
                         "repeat": { "type": "integer", "description": "key: press it this many times (up to 50)" },
                         "amount": { "type": "integer", "description": "scroll: wheel notches, positive is down, negative is up" },
+                        "direction": { "type": "string", "enum": ["down", "up"], "description": "auto_scroll: direction (default down)" },
+                        "duration_ms": { "type": "integer", "description": "auto_scroll: how long to keep scrolling, 500 to 30000 ms (default 5000). x and y are optional for auto_scroll (default: the middle of the window)." },
+                        "speed": { "type": "string", "enum": ["slow", "medium", "fast"], "description": "auto_scroll: scroll speed (default medium)" },
                         "ms": { "type": "integer", "description": "wait: milliseconds, up to 3000" }
                     },
                     "required": ["type"]
@@ -168,7 +203,10 @@ pub fn act_parameters() -> Value {
 }
 
 pub const LOOK_DESCRIPTION: &str = "Window engagement: take a picture of a window on the user's screen (by default the one they were last using) so you can see it and find what to click or type. Coordinates for window_act are pixels in this picture.";
-pub const ACT_DESCRIPTION: &str = "Window engagement: click, double-click, right-click, drag, move, type, press keys (with an optional hold) and scroll inside the window from the last window_look, as ONE batch of up to 200 steps (Sidekix runs long batches in chunks and retries a focus hiccup by itself). Sends back a new picture of the window. The user is asked once per window before the first batch. Never use it to download, install or save anything. \
+pub const ACT_DESCRIPTION: &str = "Window engagement: click, double-click, right-click, drag, move, type, press keys (with an optional hold), scroll and auto_scroll inside the window from the last window_look, as ONE batch of up to 200 steps (Sidekix runs long batches in chunks and retries a focus hiccup by itself). Sends back a new picture of the window. The user is asked once per window before the first batch. Never use it to download, install or save anything. \
+    For continuous or timed scrolling (\"scroll this page for 10 seconds\", \"slowly scroll the feed\"), use ONE auto_scroll step \
+    ({type: \"auto_scroll\", duration_ms, direction: \"down\"|\"up\", speed: \"slow\"|\"medium\"|\"fast\"}; x and y optional, default the middle of the window; \
+    500-30000 ms, default 5000) instead of repeating scroll + wait steps. \
     Clicks here may move the user's real mouse pointer, so for a page open in the Playwright browser (Edge or Chrome, e.g. a piano page) first click the element with browser_evaluate, \
     and prefer key presses where the page maps keys; use window_act clicks only when that isn't available or failed. Sidekix tries UI Automation Invoke before moving the pointer, \
     gives the mouse back as soon as the user moves it, and the user can press Escape to stop a batch at once; if the result says it was interrupted or the user took the mouse, stop and don't retry unless asked.";
@@ -182,7 +220,8 @@ pub const SKILL_NOTE: &str = "\nWindow engagement skill (window_look and window_
     to pick another. If you just opened the page with the Playwright browser, look at that Edge window. \
     2) Find the controls in the picture and work out their pixel coordinates in that picture. \
     3) Do the whole step in ONE window_act call with a list of actions (click, double_click, right_click, drag, move, type, key \
-    with an optional hold_ms, scroll, wait). For a tune, a game move or any short sequence, put every note or move in one batch \
+    with an optional hold_ms, scroll, auto_scroll, wait). For continuous or timed scrolling (\"scroll this page for 10 seconds\", \"slowly scroll \
+    the feed\"), use ONE auto_scroll step instead of repeating scroll + wait steps. For a tune, a game move or any short sequence, put every note or move in one batch \
     with small waits between them instead of one call per key (up to 200 steps per call). Many piano and game pages also map computer keys, which is \
     faster and more exact than clicking; click into the page first so it has keyboard focus. \
     4) window_act sends back a new picture. Check that it worked and only repeat what needs fixing; one to three rounds is usually enough. \
@@ -219,6 +258,31 @@ fn point(item: &Value, i: usize, kind: &str) -> Result<(f64, f64), String> {
 
 fn ms(item: &Value, key: &str) -> u64 {
     item.get(key).and_then(Value::as_u64).unwrap_or(0).min(MAX_WAIT_MS)
+}
+
+/// auto_scroll defaults and limits.
+const AUTO_SCROLL_DEFAULT_MS: u64 = 5000;
+const AUTO_SCROLL_MIN_MS: u64 = 500;
+const AUTO_SCROLL_MAX_MS: u64 = 30_000;
+/// auto_scroll sends wheel ticks this often.
+const AUTO_SCROLL_TICK_MS: u64 = 50;
+
+/// "10s", "5.5s", "0.5s".
+fn secs_label(ms: u64) -> String {
+    if ms % 1000 == 0 {
+        format!("{}s", ms / 1000)
+    } else {
+        format!("{:.1}s", ms as f64 / 1000.0)
+    }
+}
+
+/// auto_scroll duration: duration_ms (or ms), clamped to 500..=30000; default 5000.
+fn auto_scroll_duration(item: &Value) -> u64 {
+    let raw = ["duration_ms", "ms"].iter().find_map(|k| item.get(*k).and_then(Value::as_f64)).filter(|v| v.is_finite());
+    match raw {
+        Some(v) => (v.round().max(0.0) as u64).clamp(AUTO_SCROLL_MIN_MS, AUTO_SCROLL_MAX_MS),
+        None => AUTO_SCROLL_DEFAULT_MS,
+    }
 }
 
 /// Turn window_act's arguments into checked steps.
@@ -284,6 +348,29 @@ pub fn parse_actions(args: &Value) -> Result<Vec<Action>, String> {
                 let (x, y) = point(item, i, &kind)?;
                 let amount = item.get("amount").and_then(Value::as_i64).unwrap_or(3).clamp(-30, 30) as i32;
                 Action::Scroll { x, y, amount: if amount == 0 { 3 } else { amount } }
+            }
+            "auto_scroll" | "autoscroll" | "smooth_scroll" => {
+                let (x, y) = match (item.get("x").filter(|v| !v.is_null()), item.get("y").filter(|v| !v.is_null())) {
+                    (None, None) => (None, None),
+                    _ => {
+                        let (x, y) = point(item, i, &kind)?;
+                        (Some(x), Some(y))
+                    }
+                };
+                let down = match item.get("direction").and_then(Value::as_str).map(|d| d.trim().to_ascii_lowercase()) {
+                    None => true,
+                    Some(d) if d == "down" || d.is_empty() => true,
+                    Some(d) if d == "up" => false,
+                    Some(d) => return Err(format!("Step {} (auto_scroll): direction must be \"down\" or \"up\", not \"{d}\".", i + 1)),
+                };
+                let speed = match item.get("speed").and_then(Value::as_str).map(|d| d.trim().to_ascii_lowercase()) {
+                    None => ScrollSpeed::Medium,
+                    Some(v) if v == "slow" => ScrollSpeed::Slow,
+                    Some(v) if v == "medium" || v == "normal" || v.is_empty() => ScrollSpeed::Medium,
+                    Some(v) if v == "fast" => ScrollSpeed::Fast,
+                    Some(v) => return Err(format!("Step {} (auto_scroll): speed must be \"slow\", \"medium\" or \"fast\", not \"{v}\".", i + 1)),
+                };
+                Action::AutoScroll { x, y, down, duration_ms: auto_scroll_duration(item), speed }
             }
             "wait" | "sleep" | "pause" => Action::Wait { ms: ms(item, "ms").max(1) },
             "" => return Err(format!("Step {} has no type.", i + 1)),
@@ -973,9 +1060,69 @@ async fn step(hwnd: isize, look: &Look, action: &Action) -> Result<(), Halt<Stri
                 }
             }
         }
+        Action::AutoScroll { x, y, down, duration_ms, speed } => {
+            // No point given: the middle of the picture (the middle of the window).
+            let (x, y) = match (x, y) {
+                (Some(x), Some(y)) => (*x, *y),
+                _ => (look.width as f64 / 2.0, look.height as f64 / 2.0),
+            };
+            let (px, py) = target(x, y)?;
+            take_pointer(px, py)?;
+            sleep(15).await;
+            auto_scroll_loop(hwnd, px, py, *down, *duration_ms, *speed).await?;
+        }
         Action::Wait { ms } => pause(*ms).await.map_err(|_| Halt::Interrupted)?,
     }
     Ok(())
+}
+
+/// Smooth local auto-scroll: ~20 Hz wheel ticks for duration_ms. Every tick checks Escape (or a
+/// stop request), whether the user moved the mouse, whether another window came to the front and
+/// whether the point is still on the target window, so it stops within ~50 ms.
+async fn auto_scroll_loop(hwnd: isize, px: i32, py: i32, down: bool, duration_ms: u64, speed: ScrollSpeed) -> Result<(), Halt<String>> {
+    use crate::clickpath::{interrupted, pause};
+    let started = Instant::now();
+    let limit = Duration::from_millis(duration_ms);
+    let per_tick = speed.notches_per_sec() * AUTO_SCROLL_TICK_MS as f64 / 1000.0;
+    let mut carry = 0.0f64;
+    #[cfg(target_os = "macos")]
+    let unit = 40; // macos_win::mouse_wheel turns 40 into one scroll line
+    #[cfg(not(target_os = "macos"))]
+    let unit = 120; // WHEEL_DELTA
+    loop {
+        if interrupted() {
+            return Err(Halt::Interrupted);
+        }
+        if crate::clickpath::user_moved(crate::clickpath::pointer_at(), input::cursor()) {
+            crate::clickpath::release_pointer();
+            return Err(Halt::Other(USER_TOOK_MOUSE.into()));
+        }
+        let front = input::front();
+        if front != 0 && front != hwnd && !input::is_ours(front) {
+            let (t, p) = crate::winctx::describe(front);
+            return Err(Halt::Other(format!("another window came to the front: "{t}" ({p}). Don't interact with it unless the user asks.")));
+        }
+        if input::root_at(px, py) != hwnd {
+            return Err(Halt::Other("the auto-scroll point is no longer on the window. Call window_look again.".into()));
+        }
+        let elapsed = started.elapsed();
+        if elapsed >= limit {
+            return Ok(());
+        }
+        carry += per_tick;
+        let notches = carry.floor();
+        if notches >= 1.0 {
+            carry -= notches;
+            let delta = unit * notches as i32;
+            // Same sign convention as the scroll step: negative wheel delta scrolls down.
+            input::wheel(if down { -delta } else { delta });
+        }
+        let left = limit.saturating_sub(started.elapsed()).as_millis() as u64;
+        let wait = AUTO_SCROLL_TICK_MS.min(left);
+        if wait > 0 {
+            pause(wait).await.map_err(|_| Halt::Interrupted)?;
+        }
+    }
 }
 
 /// Physical tier: move the pointer only if the user hasn't taken it since Sidekix last moved it.
@@ -1423,5 +1570,50 @@ mod tests {
             || async { false },
         ));
         assert_eq!(driven, Driven { done: 2, stop: Some("focus".into()), retries: 0 });
+    }
+
+    #[test]
+    fn parses_auto_scroll_with_defaults_and_explicit_fields() {
+        let steps = parse_actions(&json!({ "actions": [{ "type": "auto_scroll" }] })).unwrap();
+        assert_eq!(steps, vec![Action::AutoScroll { x: None, y: None, down: true, duration_ms: 5000, speed: ScrollSpeed::Medium }]);
+        let steps = parse_actions(&json!({ "actions": [
+            { "type": "auto_scroll", "x": 300, "y": 200, "direction": "up", "duration_ms": 10000, "speed": "slow" },
+            { "type": "smooth_scroll", "direction": "DOWN", "duration_ms": 2500, "speed": "fast" }
+        ]}))
+        .unwrap();
+        assert_eq!(steps[0], Action::AutoScroll { x: Some(300.0), y: Some(200.0), down: false, duration_ms: 10000, speed: ScrollSpeed::Slow });
+        assert_eq!(steps[1], Action::AutoScroll { x: None, y: None, down: true, duration_ms: 2500, speed: ScrollSpeed::Fast });
+        // One auto_scroll is one step, however long it runs.
+        assert_eq!(steps.len(), 2);
+        assert!(parse_actions(&json!({ "actions": [{ "type": "auto_scroll", "x": 5 }] })).is_err());
+        assert!(parse_actions(&json!({ "actions": [{ "type": "auto_scroll", "direction": "left" }] })).is_err());
+        assert!(parse_actions(&json!({ "actions": [{ "type": "auto_scroll", "speed": "warp" }] })).is_err());
+    }
+
+    #[test]
+    fn auto_scroll_duration_is_clamped() {
+        let dur = |v: Value| match parse_actions(&json!({ "actions": [{ "type": "auto_scroll", "duration_ms": v }] })).unwrap().remove(0) {
+            Action::AutoScroll { duration_ms, .. } => duration_ms,
+            other => panic!("{other:?}"),
+        };
+        assert_eq!(dur(json!(10)), 500);
+        assert_eq!(dur(json!(0)), 500);
+        assert_eq!(dur(json!(120000)), 30_000);
+        assert_eq!(dur(json!(7500)), 7500);
+        assert_eq!(dur(json!("soon")), 5000);
+    }
+
+    #[test]
+    fn auto_scroll_summary_is_one_line() {
+        let steps = parse_actions(&json!({ "actions": [
+            { "type": "auto_scroll", "duration_ms": 10000 },
+            { "type": "auto_scroll", "direction": "up", "duration_ms": 2500, "speed": "fast" }
+        ]}))
+        .unwrap();
+        assert_eq!(summary(&steps), "auto-scroll down for 10s (medium)\nauto-scroll up for 2.5s (fast)");
+        let one = act_parameters();
+        assert!(one["properties"]["actions"]["items"]["properties"]["type"]["enum"].as_array().unwrap().iter().any(|v| v == "auto_scroll"));
+        assert!(ACT_DESCRIPTION.contains("ONE auto_scroll step"));
+        assert!(SKILL_NOTE.contains("ONE auto_scroll step"));
     }
 }

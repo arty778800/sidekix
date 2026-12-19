@@ -646,6 +646,13 @@ pub fn compact_actions(actions: &[crate::engage::Action], keys: &[KeyCoord]) -> 
                 y: Some(*y as i32),
                 wait_ms: None,
             },
+            Action::AutoScroll { x, y, down, duration_ms, .. } => PlaybookAction {
+                kind: "auto_scroll".into(),
+                target: Some(if *down { "down".into() } else { "up".into() }),
+                x: x.map(|v| v.round() as i32),
+                y: y.map(|v| v.round() as i32),
+                wait_ms: Some(*duration_ms),
+            },
             Action::Wait { ms } => PlaybookAction { kind: "wait".into(), target: None, x: None, y: None, wait_ms: Some(*ms) },
         })
         .collect()

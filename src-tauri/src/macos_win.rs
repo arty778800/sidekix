@@ -152,7 +152,6 @@ unsafe extern "C" {
     unsafe fn CGEventSetFlags(event: *mut c_void, flags: u64);
     unsafe fn CGEventSetIntegerValueField(event: *mut c_void, field: u32, value: i64);
     unsafe fn CGEventPost(tap: u32, event: *mut c_void);
-    unsafe fn CGEventPostToPid(pid: i32, event: *mut c_void);
 }
 
 #[link(name = "ApplicationServices", kind = "framework")]
@@ -1450,42 +1449,6 @@ pub fn mouse_wheel(delta: i32) {
             CGEventPost(K_CG_HID_EVENT_TAP, ev.as_ptr() as *mut c_void);
         }
     }
-}
-
-/// Cursor-free scroll: send a pixel scroll-wheel event straight to the app that owns hwnd,
-/// located at the screen point (px, py) (physical pixels), without moving the real pointer.
-/// Returns false if the window's pid is unknown.
-pub fn scroll_wheel_to_window(hwnd: isize, px: i32, py: i32, delta: i32) -> bool {
-    let Some(info) = find_info(hwnd, false) else { return false };
-    if info.pid <= 0 {
-        return false;
-    }
-    let lines: i32 = if delta == 0 {
-        0
-    } else {
-        let n = delta / 40;
-        if n == 0 { delta.signum() } else { n.clamp(-10, 10) }
-    };
-    if lines == 0 {
-        return true;
-    }
-    let s = main_scale().max(1.0);
-    let at = CGPoint { x: px as f64 / s, y: py as f64 / s };
-    unsafe {
-        // negative = scroll down, positive = scroll up.
-        if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent2(
-            std::ptr::null(),
-            K_CG_SCROLL_EVENT_UNIT_PIXEL,
-            1,
-            lines * SCROLL_PIXELS_PER_LINE,
-            0,
-            0,
-        )) {
-            CGEventSetLocation(ev.as_ptr() as *mut c_void, at);
-            CGEventPostToPid(info.pid, ev.as_ptr() as *mut c_void);
-        }
-    }
-    true
 }
 
 fn vk_to_mac_keycode(vk: u16) -> Option<u16> {

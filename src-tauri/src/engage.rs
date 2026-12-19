@@ -1067,13 +1067,8 @@ async fn step(hwnd: isize, look: &Look, action: &Action) -> Result<(), Halt<Stri
                 _ => (look.width as f64 / 2.0, look.height as f64 / 2.0),
             };
             let (px, py) = target(x, y)?;
-            // macOS: auto_scroll is cursor-free (scroll events go straight to the target app),
-            // so the user's mouse stays free.
-            #[cfg(not(target_os = "macos"))]
-            {
-                take_pointer(px, py)?;
-                sleep(15).await;
-            }
+            take_pointer(px, py)?;
+            sleep(15).await;
             auto_scroll_loop(hwnd, px, py, *down, *duration_ms, *speed).await?;
         }
         Action::Wait { ms } => pause(*ms).await.map_err(|_| Halt::Interrupted)?,
@@ -1098,8 +1093,6 @@ async fn auto_scroll_loop(hwnd: isize, px: i32, py: i32, down: bool, duration_ms
         if interrupted() {
             return Err(Halt::Interrupted);
         }
-        // macOS auto_scroll never touches the pointer, so the user moving the mouse is fine.
-        #[cfg(not(target_os = "macos"))]
         if crate::clickpath::user_moved(crate::clickpath::pointer_at(), input::cursor()) {
             crate::clickpath::release_pointer();
             return Err(Halt::Other(USER_TOOK_MOUSE.into()));
@@ -1122,15 +1115,7 @@ async fn auto_scroll_loop(hwnd: isize, px: i32, py: i32, down: bool, duration_ms
             carry -= notches;
             let delta = unit * notches as i32;
             // Same sign convention as the scroll step: negative wheel delta scrolls down.
-            let delta = if down { -delta } else { delta };
-            #[cfg(target_os = "macos")]
-            {
-                if !macos_scroll_to_window(hwnd, px, py, delta) {
-                    return Err(Halt::Other("the auto-scroll window is gone. Call window_look again.".into()));
-                }
-            }
-            #[cfg(not(target_os = "macos"))]
-            input::wheel(delta);
+            input::wheel(if down { -delta } else { delta });
         }
         let left = limit.saturating_sub(started.elapsed()).as_millis() as u64;
         let wait = AUTO_SCROLL_TICK_MS.min(left);
@@ -1138,11 +1123,6 @@ async fn auto_scroll_loop(hwnd: isize, px: i32, py: i32, down: bool, duration_ms
             pause(wait).await.map_err(|_| Halt::Interrupted)?;
         }
     }
-}
-
-#[cfg(target_os = "macos")]
-fn macos_scroll_to_window(hwnd: isize, px: i32, py: i32, delta: i32) -> bool {
-    crate::macos_win::scroll_wheel_to_window(hwnd, px, py, delta)
 }
 
 /// Physical tier: move the pointer only if the user hasn't taken it since Sidekix last moved it.

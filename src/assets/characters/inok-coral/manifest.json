@@ -1,0 +1,19 @@
+{
+  "id": "inok-coral",
+  "name": "Inok Coral",
+  "type": "inok",
+  "description": "A juicy coral-orange heavily beveled gummy 3D cube companion with frosted-glass shading, glossy rim highlights, natural winks, and tap-to-spin 360° physics.",
+  "credits": "Inspired by @alanomrv's Inok 3D bot.",
+  "inokVariant": "coral",
+  "inokSize": 168,
+  "footY": 0.87,
+  "states": {
+    "startup": {},
+    "idle": {},
+    "listening": {},
+    "thinking": {},
+    "talking": {},
+    "walking": {},
+    "sitting": {}
+  }
+}

@@ -8,6 +8,7 @@ import { FluffyFigure } from "./FluffyFigure";
 import { VisiFigure } from "./VisiFigure";
 import { TensionFigure } from "./TensionFigure";
 import { WinkfoldFigure } from "./WinkfoldFigure";
+import { InokFigure } from "./InokFigure";
 import { entryFor, type Character, type Motion, type StateName } from "./registry";
 
 /** Must match layout.rs / companion.ts: where the companion's feet rest in the window. */
@@ -59,6 +60,13 @@ export function CharacterView({ character, state, facing, paused, error = false,
     return (
       <div className="char-stage" data-state={state}>
         <TensionFigure key={character.id} character={character} state={state} running={visible && !paused} still={reduced} error={error} />
+      </div>
+    );
+  }
+  if (type === "inok") {
+    return (
+      <div className="char-stage" data-state={state}>
+        <InokFigure key={character.id} character={character} state={state} running={visible && !paused} still={reduced} error={error} />
       </div>
     );
   }

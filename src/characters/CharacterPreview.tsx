@@ -11,6 +11,7 @@ import { Visi, createVisi, type FigureName } from "visi-react";
 import { createAvatar } from "@bible-strong/avatar-web";
 import { createFluffy } from "./fur/renderer";
 import { Fabric } from "./tension/fabric";
+import { InokRenderer, type InokVariant } from "./inok/renderer";
 import { TENSION_MIX } from "./TensionFigure";
 import type { Character } from "./registry";
 import { GROK_BOT_SHAPES, watchGrokBotShape } from "./grokBotShapes";
@@ -134,6 +135,41 @@ async function snapTension(): Promise<string | null> {
   }
 }
 
+async function snapInok(variant: InokVariant): Promise<string | null> {
+  const host = offscreenHost(168);
+  try {
+    const canvas = document.createElement("canvas");
+    canvas.width = canvas.height = 336;
+    canvas.style.cssText = "width:100%;height:100%;display:block";
+    host.appendChild(canvas);
+    const renderer = new InokRenderer(canvas, variant);
+    try {
+      const yaw = variant === "coral" ? -0.24 : variant === "purple" ? 0.28 : -0.06;
+      const pitch = variant === "coral" ? 0.16 : variant === "purple" ? -0.10 : 0.04;
+      const roll = variant === "coral" ? -0.08 : variant === "purple" ? 0.06 : 0.0;
+      renderer.render({
+        time: 0,
+        yaw,
+        pitch,
+        roll,
+        bobY: 0,
+        scale: 1,
+        blink: 0,
+        wink: 0,
+        talk: 0,
+        perk: 0,
+        errorFlash: 0,
+        happyGlow: 0,
+      });
+      return toStill([canvas]);
+    } finally {
+      renderer.dispose();
+    }
+  } finally {
+    host.remove();
+  }
+}
+
 // One WebGL snapshot at a time, so the picker never holds several contexts at once.
 let queue: Promise<unknown> = Promise.resolve();
 function enqueue<T>(job: () => Promise<T>): Promise<T> {
@@ -151,6 +187,7 @@ export function companionStill(character: Character, visiFigure: FigureName): Pr
         if (character.type === "fluffy" && character.fluffy) return await snapFluffy(character.fluffy);
         if (character.type === "visi") return await snapVisi(visiFigure);
         if (character.type === "tension") return await snapTension();
+        if (character.type === "inok" && character.inokVariant) return await snapInok(character.inokVariant);
       } catch {
         // Fall through: the tile shows the name's first letter instead.
       }
@@ -195,7 +232,7 @@ export function CharacterPreview({
   size: number;
   visiFigure: FigureName;
 }) {
-  const needsStill = character.type === "fluffy" || character.type === "visi" || character.type === "tension";
+  const needsStill = character.type === "fluffy" || character.type === "visi" || character.type === "tension" || character.type === "inok";
   const [still, setStill] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {

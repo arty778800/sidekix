@@ -1,0 +1,19 @@
+{
+  "id": "inok-purple",
+  "name": "Inok Purple",
+  "type": "inok",
+  "description": "A vibrant violet heavily beveled gummy 3D cube companion with luminous lavender rim lighting, natural winks, and tap-to-spin 360° physics.",
+  "credits": "Inspired by @alanomrv's Inok 3D bot.",
+  "inokVariant": "purple",
+  "inokSize": 168,
+  "footY": 0.87,
+  "states": {
+    "startup": {},
+    "idle": {},
+    "listening": {},
+    "thinking": {},
+    "talking": {},
+    "walking": {},
+    "sitting": {}
+  }
+}

@@ -1,0 +1,19 @@
+{
+  "id": "inok-blue",
+  "name": "Inok Blue",
+  "type": "inok",
+  "description": "A luminous cyan-blue gummy 3D sphere companion with frosted-glass shading, a crisp white face, natural winks, and tap-to-spin 360° physics.",
+  "credits": "Inspired by @alanomrv's Inok 3D bot.",
+  "inokVariant": "blue",
+  "inokSize": 168,
+  "footY": 0.87,
+  "states": {
+    "startup": {},
+    "idle": {},
+    "listening": {},
+    "thinking": {},
+    "talking": {},
+    "walking": {},
+    "sitting": {}
+  }
+}

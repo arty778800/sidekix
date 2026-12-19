@@ -1100,7 +1100,7 @@ async fn auto_scroll_loop(hwnd: isize, px: i32, py: i32, down: bool, duration_ms
         let front = input::front();
         if front != 0 && front != hwnd && !input::is_ours(front) {
             let (t, p) = crate::winctx::describe(front);
-            return Err(Halt::Other(format!("another window came to the front: "{t}" ({p}). Don't interact with it unless the user asks.")));
+            return Err(Halt::Other(format!("another window came to the front: \"{t}\" ({p}). Don't interact with it unless the user asks.")));
         }
         if input::root_at(px, py) != hwnd {
             return Err(Halt::Other("the auto-scroll point is no longer on the window. Call window_look again.".into()));

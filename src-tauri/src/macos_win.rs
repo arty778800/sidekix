@@ -128,12 +128,17 @@ unsafe extern "C" {
         mouse_cursor_pos: CGPoint,
         mouse_button: u32,
     ) -> *mut c_void;
-    unsafe fn CGEventCreateScrollWheelEvent(
+    // Non-variadic (macOS 10.13+). The variadic CGEventCreateScrollWheelEvent passes its wheel
+    // values differently on arm64 (variadic args go on the stack), so avoid it.
+    unsafe fn CGEventCreateScrollWheelEvent2(
         source: *const c_void,
         units: u32,
         wheel_count: u32,
-        ...
+        wheel1: i32,
+        wheel2: i32,
+        wheel3: i32,
     ) -> *mut c_void;
+    unsafe fn CGEventSetLocation(event: *mut c_void, location: CGPoint);
     unsafe fn CGEventCreateKeyboardEvent(
         source: *const c_void,
         virtual_key: u16,
@@ -1145,7 +1150,11 @@ const K_CG_EVENT_LEFT_MOUSE_DRAGGED: u32 = 6;
 const K_CG_EVENT_OTHER_MOUSE_DOWN: u32 = 25;
 const K_CG_EVENT_OTHER_MOUSE_UP: u32 = 26;
 const K_CG_MOUSE_EVENT_CLICK_STATE: u32 = 1;
+const K_CG_SCROLL_EVENT_UNIT_PIXEL: u32 = 0;
+#[allow(dead_code)]
 const K_CG_SCROLL_EVENT_UNIT_LINE: u32 = 1;
+/// Pixels per wheel notch (Windows WHEEL_DELTA = 120, macos unit = 40 in engage.rs).
+const SCROLL_PIXELS_PER_LINE: i32 = 40;
 
 const K_CG_EVENT_FLAG_ALTERNATE: u64 = 0x0008_0000;
 const K_CG_EVENT_FLAG_COMMAND: u64 = 0x0010_0000;
@@ -1424,12 +1433,19 @@ pub fn mouse_wheel(delta: i32) {
         return;
     }
     unsafe {
-        if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent(
+        // Pixel units scroll smoothly in Safari/WebKit; same sign convention as lines
+        // (negative = scroll down, positive = scroll up).
+        if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent2(
             std::ptr::null(),
-            K_CG_SCROLL_EVENT_UNIT_LINE,
+            K_CG_SCROLL_EVENT_UNIT_PIXEL,
             1,
-            lines,
+            lines * SCROLL_PIXELS_PER_LINE,
+            0,
+            0,
         )) {
+            // Deliver the scroll where the pointer is, i.e. to the window under it.
+            let at = current_cursor_logical();
+            CGEventSetLocation(ev.as_ptr() as *mut c_void, at);
             CGEventPost(K_CG_HID_EVENT_TAP, ev.as_ptr() as *mut c_void);
         }
     }

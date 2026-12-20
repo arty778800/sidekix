@@ -150,7 +150,7 @@ function flipSetting(def: ActionDef): ActionRunner {
     const saved = await saveSettings({ ...latest, [key]: !now } as Settings);
     const on = (saved as unknown as Record<string, unknown>)[key] === true;
     orbLog(`action ${def.id}: ${key} -> ${on}`);
-    toast(`${def.label}: ${on ? "on" : "off"}`);
+    toast(`${def.label}: ${on ? "on" : "off"}`, { id: "ability-toggle" });
   };
 }
 

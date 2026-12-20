@@ -4324,33 +4324,6 @@ textarea.cx-input {
 }
 
 /* ---- v0.9.1 snap to window + context chain ---- */
-.app button.latch-badge,
-button.latch-badge {
-  position: absolute !important;
-  top: calc(var(--lay-slot-top, 6px) - 10px) !important;
-  left: calc(50% + 56px) !important;
-  z-index: 20 !important;
-  box-sizing: border-box !important;
-  min-width: 30px !important;
-  height: 30px !important;
-  padding: 0 9px !important;
-  margin: 0 !important;
-  border-radius: 15px !important;
-  border: 2.5px solid #fff !important;
-  background: linear-gradient(135deg, #ff5a2e, #ffb02e) !important;
-  color: #1d1006 !important;
-  font: 800 15px/25px system-ui, "Segoe UI", sans-serif !important;
-  text-align: center !important;
-  opacity: 1 !important;
-  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.4), 0 0 16px rgba(255, 140, 50, 0.8) !important;
-  pointer-events: auto !important;
-  cursor: pointer;
-  animation: latch-badge-pop 0.45s cubic-bezier(0.3, 1.6, 0.5, 1);
-}
-@keyframes latch-badge-pop {
-  from { transform: scale(0); }
-  to { transform: scale(1); }
-}
 html.latch-squish .orb-visual {
   animation: latch-suction 700ms cubic-bezier(0.3, 1.5, 0.5, 1);
   transform-origin: 50% 60%;
@@ -4498,10 +4471,6 @@ html.is-melded .app:not(.is-open):not(.is-menu) .meld-eyes {
 @keyframes meld-blink {
   0%, 92%, 100% { transform: scaleY(1); }
   95% { transform: scaleY(0.15); }
-}
-html.is-melded .app:not(.is-open):not(.is-menu) button.latch-badge {
-  top: calc(var(--meld-y, 96px) - 50px) !important;
-  left: calc(var(--meld-x, 50%) + 10px) !important;
 }
 
 
@@ -4904,4 +4873,77 @@ html.is-peek-morph .app:not(.is-up) .orb-panel[data-laid="1"] {
 html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
   top: auto;
   bottom: calc(6px * var(--companion-scale, 1) - 28px);
+}
+
+
+/* ---- notification ribbons: centered pills sized to their text ---- */
+[data-slot="toast-region"] [data-glass-toast] {
+  left: 0;
+  right: 0;
+  width: fit-content;
+  min-width: 0;
+  max-width: 100%;
+  margin-inline: auto;
+}
+[data-slot="toast-region"] [data-glass-toast] > div.flex {
+  justify-content: center;
+}
+[data-slot="toast-region"] [data-glass-toast] .flex-1 {
+  flex: 0 1 auto;
+  text-align: center;
+}
+
+/* ---- companion status pill: stuck / unstuck feedback right on the companion ---- */
+.orb-note {
+  position: absolute;
+  top: 4px;
+  left: 50%;
+  translate: -50% 0;
+  z-index: 30;
+  pointer-events: none;
+  box-sizing: border-box;
+  max-width: calc(100% - 12px);
+  padding: 3px 10px;
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.18);
+  background: rgba(10, 9, 16, 0.9);
+  color: #f6f3ec;
+  font: 600 11px/16px "Segoe UI Variable", "Segoe UI", system-ui, sans-serif;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35);
+  animation: orb-note-life 1.7s ease both;
+}
+@keyframes orb-note-life {
+  0% { opacity: 0; transform: translateY(5px) scale(0.94); }
+  14% { opacity: 1; transform: translateY(0) scale(1); }
+  68% { opacity: 1; transform: translateY(0) scale(1); }
+  100% { opacity: 0; transform: translateY(-4px) scale(0.98); }
+}
+/* Stuck on a window's left/right edge: the head sits mid-window and the outer half of the
+   companion window can hang off the screen, so the pill sits on the inward side of the head. */
+.orb-note.is-left,
+.orb-note.is-right {
+  top: clamp(4px, calc(var(--meld-y, 120px) - 52px), calc(100% - 28px));
+}
+.orb-note.is-right {
+  left: auto;
+  right: calc(100% - var(--meld-x, 96px) + 36px);
+  translate: 0 0;
+  max-width: calc(var(--meld-x, 96px) - 40px);
+}
+.orb-note.is-left {
+  left: calc(var(--meld-x, 96px) + 36px);
+  translate: 0 0;
+  max-width: calc(100% - var(--meld-x, 96px) - 40px);
+}
+
+/* ---- Shortcuts search: one focus ring around the whole pill, none on the inner input ---- */
+.actions-search input:focus,
+.actions-search input:focus-visible,
+.settings .actions-search input[type="text"]:focus,
+.settings .actions-search input[type="text"]:focus-visible {
+  outline: none;
+  box-shadow: none;
 }

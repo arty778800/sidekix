@@ -23,6 +23,11 @@ pub const SEAT_GAP: f64 = 3.0;
 pub const PANEL_GAP: f64 = 4.0;
 /// Side padding around the panel inside the window.
 pub const SIDE_PAD: f64 = 8.0;
+/// Headroom above the chat panel (panel above the companion) for the companion to rise and peek:
+/// the tallest drawn companion is about 166 px above its foot at 100%, scaled by the companion size.
+pub fn peek_headroom(z: f64) -> f64 {
+    172.0 * z + 10.0
+}
 /// The panel never gets shorter than this, even on a tiny screen.
 pub const MIN_PANEL_SHOWN_H: f64 = 200.0;
 pub const MIN_PANEL_SHOWN_W: f64 = 320.0;
@@ -119,11 +124,13 @@ pub fn arrange(input: Input) -> Layout {
             let panel_bottom_to_foot = trigger_above_foot(z) + PANEL_GAP;
             // Room above the foot down to the work-area top.
             let room_above = (foot_sy - work_top) / dpi;
-            let avail = room_above - panel_bottom_to_foot;
+            // Keep the panel usable on short screens: headroom gives way before the panel drops under its minimum.
+            let head = peek_headroom(z).min((room_above - panel_bottom_to_foot - MIN_PANEL_SHOWN_H).max(0.0));
+            let avail = room_above - panel_bottom_to_foot - head;
             let ph = pref_h.min(avail).max(MIN_PANEL_SHOWN_H.min(avail.max(0.0)));
-            let foot_y = ph + panel_bottom_to_foot;
+            let foot_y = head + ph + panel_bottom_to_foot;
             let h = foot_y + below_foot(z);
-            let panel = Rect { x: (w - pw) / 2.0, y: 0.0, w: pw, h: ph };
+            let panel = Rect { x: (w - pw) / 2.0, y: head, w: pw, h: ph };
             (w, h, foot_y, Some(panel))
         }
         Kind::PanelBelow => {
@@ -216,7 +223,7 @@ mod tests {
             let seat = seat_foot_y(WORK, 1.0);
             let l = arrange(input(Kind::PanelAbove, z, seat));
             let panel = l.panel.expect("panel");
-            assert_eq!(panel.y, 0.0, "scale {pct}");
+            assert_eq!(panel.y, peek_headroom(z), "scale {pct}");
             assert!(l.window.y >= 0.0);
             // Foot unchanged on screen.
             assert!((l.window.y + l.foot.1 - seat).abs() <= 1.0, "scale {pct}");
@@ -251,6 +258,29 @@ mod tests {
             assert!((l.window.y + l.foot.1 - 420.0).abs() <= 1.0, "scale {pct}");
             assert!(panel.y >= l.foot.1 + 4.0 * z + PANEL_GAP - 0.01);
             assert!(panel.y + panel.h <= l.window.h);
+        }
+    }
+
+    #[test]
+    fn panel_above_leaves_room_for_the_full_companion_above_the_panel() {
+        for pct in [50.0, 100.0, 140.0, 200.0] {
+            let z = pct / 100.0;
+            let seat = seat_foot_y(WORK, 1.0);
+            let l = arrange(input(Kind::PanelAbove, z, seat));
+            let panel = l.panel.unwrap();
+            // Tallest companion is ~166 px above the foot at 100%.
+            assert!(panel.y >= 166.0 * z, "scale {pct}: headroom {}", panel.y);
+            assert!(panel.y + panel.h <= l.window.h);
+        }
+    }
+
+    #[test]
+    fn panel_below_has_room_above_it_for_the_companion() {
+        for pct in [50.0, 100.0, 140.0, 200.0] {
+            let z = pct / 100.0;
+            let l = arrange(input(Kind::PanelBelow, z, 420.0));
+            let panel = l.panel.unwrap();
+            assert!(panel.y >= 150.0 * z, "scale {pct}: room above panel {}", panel.y);
         }
     }
 

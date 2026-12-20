@@ -49,6 +49,7 @@ mod playbook;
 mod learned_allow;
 mod dialogs;
 mod voice;
+mod ui_tree;
 mod winctx;
 
 use std::sync::atomic::{AtomicBool, Ordering};

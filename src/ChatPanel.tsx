@@ -6,7 +6,8 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { FileExportIcon } from "@hugeicons/core-free-icons";
 import { GlassPopoverClose } from "@/components/liquid-glass/glass-popover";
 import { toast } from "@/components/liquid-glass/glass-toast";
-import type { ChatMessage, SourceLink } from "./api";
+import type { ChatMessage, LivePreviewPayload, SourceLink } from "./api";
+import { LivePreviewCard } from "./components/LivePreviewCard";
 import { TaskChecklist } from "./TaskChecklist";
 import { CodeBlock, CopyButton, textOf } from "./CodeBlock";
 import { Composer } from "./Composer";
@@ -47,6 +48,7 @@ export interface QuickAction {
 export interface UiMessage extends ChatMessage {
   pending?: boolean;
   sources?: SourceLink[];
+  previews?: LivePreviewPayload[];
   /** What Grok was actually sent for this turn, when it differs from what the chat shows. */
   apiContent?: string;
   /** Set on a turn that carries a captured window: that window's title. */
@@ -94,6 +96,7 @@ interface ChatPanelProps {
   onPermissionAll?: (decision: "allow" | "deny") => void;
   /** Save a code block as a file, or a long reply as a .md file (both become Output cards). */
   onSaveCode: (lang: string, code: string) => void;
+  onSavePreview?: (filename: string, content: string) => void;
   onSaveReply: (content: string) => void;
 }
 
@@ -126,6 +129,7 @@ export function ChatPanel({
   onPermission,
   onPermissionAll,
   onSaveCode,
+  onSavePreview,
   onSaveReply,
 }: ChatPanelProps) {
   const threadRef = useRef<HTMLOListElement>(null);
@@ -184,7 +188,7 @@ export function ChatPanel({
           </li>
         )}
         {messages.map((message, index) =>
-          message.role === "assistant" && message.pending && !message.content ? null : (
+          message.role === "assistant" && message.pending && !message.content && !(message.previews && message.previews.length > 0) ? null : (
           <motion.li
             className={`turn ${message.role}`}
             key={index}
@@ -237,6 +241,13 @@ export function ChatPanel({
                     {message.content}
                   </ReactMarkdown>
                 ) : null}
+                {message.previews && message.previews.length > 0 && (
+                  <div className="lpc-stack">
+                    {message.previews.map((item, pIdx) => (
+                      <LivePreviewCard key={`${item.title}-${pIdx}`} preview={item} onSaveFile={onSavePreview} />
+                    ))}
+                  </div>
+                )}
                 {message.sources && message.sources.length > 0 && (
                   <ul className="sources">
                     {message.sources.map((source) => (

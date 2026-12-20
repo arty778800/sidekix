@@ -1033,6 +1033,15 @@ export default function App() {
           const kind = ext === "md" || ext === "markdown" ? "markdown" : /^(txt|text|log|csv|tsv)$/.test(ext) ? "text" : "code";
           addToTray("outputs", { kind, name: doc.name, size: doc.size, path: doc.path, text: textPreview(doc.preview) }, tid);
         },
+        onPreview: (preview) => {
+          if (dead) return;
+          const copy = [...tabMessages(tid)];
+          const last = copy[copy.length - 1];
+          if (last?.role === "assistant") {
+            copy[copy.length - 1] = { ...last, previews: [...(last.previews ?? []), preview] };
+            writeTab(tid, copy);
+          }
+        },
       })]);
       dead = true;
       stopWaiters.current.delete(requestId);
@@ -1914,6 +1923,11 @@ export default function App() {
               permissions={permAsks}
               onPermission={answerAsk}
               onPermissionAll={answerAllAsks}
+              onSavePreview={(filename, content) => {
+                const ext = filename.split(".").pop()?.toLowerCase() ?? "";
+                const kind = ext === "md" ? "markdown" : "code";
+                void saveOutput(kind, filename, content);
+              }}
               onSaveCode={(lang, code) => void saveCode(lang, code)}
               onSaveReply={(content) => void saveReply(content)}
               onQuick={(id) => {

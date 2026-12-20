@@ -85,6 +85,8 @@ pub trait Host: Send + Sync {
     fn step(&self, label: &str);
     fn sources(&self, sources: Value);
     fn output(&self, doc: OutputDoc);
+    /// Live preview/scratchpad card payload pushed to the chat panel.
+    fn preview(&self, _payload: Value) {}
     fn ask(&self, ask: Ask) -> Pending<'_>;
     fn config_dir(&self) -> PathBuf;
     fn workspace(&self) -> PathBuf;
@@ -218,6 +220,22 @@ pub const TOOLS: &[ToolSpec] = &[
         description: crate::engage::ACT_DESCRIPTION,
         parameters: crate::engage::act_parameters,
     },
+    // Universal Context Control: OS Accessibility UI tree, structured UI actions, and live preview cards.
+    ToolSpec {
+        name: crate::ui_tree::INSPECT_TOOL,
+        description: crate::ui_tree::INSPECT_DESCRIPTION,
+        parameters: crate::ui_tree::inspect_parameters,
+    },
+    ToolSpec {
+        name: crate::ui_tree::ACT_TOOL,
+        description: crate::ui_tree::ACT_DESCRIPTION,
+        parameters: crate::ui_tree::act_parameters,
+    },
+    ToolSpec {
+        name: crate::ui_tree::PREVIEW_TOOL,
+        description: crate::ui_tree::PREVIEW_DESCRIPTION,
+        parameters: crate::ui_tree::preview_parameters,
+    },
 ];
 
 /// The function tools in the Responses API shape.
@@ -305,6 +323,9 @@ pub async fn run(ctx: &ToolCtx<'_>, name: &str, arguments: &str) -> String {
         }
         crate::engage::LOOK => crate::engage::look(ctx, &args).await,
         crate::engage::ACT => crate::engage::act(ctx, &args).await,
+        crate::ui_tree::INSPECT_TOOL => crate::ui_tree::inspect_window_ui(ctx, &args).await,
+        crate::ui_tree::ACT_TOOL => crate::ui_tree::act_on_ui_element(ctx, &args).await,
+        crate::ui_tree::PREVIEW_TOOL => crate::ui_tree::present_preview(ctx, &args).await,
         _ => Err(format!("Sidekix does not have a tool named {name}.")),
         }
     };
@@ -810,6 +831,9 @@ impl Host for AppHost {
     }
     fn output(&self, doc: OutputDoc) {
         let _ = self.app.emit("tool-output", json!({ "id": self.request_id, "doc": doc }));
+    }
+    fn preview(&self, payload: Value) {
+        let _ = self.app.emit("tool-preview", json!({ "id": self.request_id, "preview": payload }));
     }
     fn ask(&self, ask: Ask) -> Pending<'_> {
         Box::pin(async move {

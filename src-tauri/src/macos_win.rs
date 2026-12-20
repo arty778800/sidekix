@@ -101,6 +101,7 @@ unsafe extern "C" {
         encoding: u32,
     ) -> u8;
     unsafe fn CFNumberGetValue(num: CFNumberRef, the_type: CFIndex, value_ptr: *mut c_void) -> u8;
+    unsafe fn CFBooleanGetTypeID() -> usize;
     unsafe fn CFBooleanGetValue(b: CFBooleanRef) -> u8;
 }
 
@@ -1593,4 +1594,241 @@ pub fn release_all_input() {
 /// True while the physical Escape key is held down (kVK_Escape = 53).
 pub fn escape_down() -> bool {
     unsafe { CGEventSourceKeyState(K_CG_EVENT_SOURCE_COMBINED, 53) != 0 }
+}
+
+// ---- Universal Context Control: macOS AXUIElement UI Tree & Actions ----
+
+fn ax_bool(el: AXUIElementRef, attr: &str) -> Option<bool> {
+    let v = ax_copy_attr(el, attr)?;
+    unsafe {
+        if CFGetTypeID(v.as_ptr()) == CFBooleanGetTypeID() {
+            Some(CFBooleanGetValue(v.as_ptr()) != 0)
+        } else {
+            None
+        }
+    }
+}
+
+/// Read currently selected text from the focused UI element of a macOS window's application.
+pub fn get_selected_text(hwnd: isize) -> Option<String> {
+    if !accessibility_trusted() {
+        return None;
+    }
+    let info = find_info(hwnd, true).or_else(|| find_info(hwnd, false))?;
+    if info.pid <= 0 {
+        return None;
+    }
+    let app = CfOwned::new(unsafe { AXUIElementCreateApplication(info.pid) })?;
+    ax_set_timeout(app.as_ptr(), 0.6);
+    let focused = ax_copy_attr(app.as_ptr(), "AXFocusedUIElement")?;
+    ax_set_timeout(focused.as_ptr(), 0.6);
+    let sel = ax_string(focused.as_ptr(), "AXSelectedText")?;
+    let trimmed = sel.trim().to_string();
+    (!trimmed.is_empty()).then_some(trimmed)
+}
+
+/// Bounded BFS over a macOS window's Accessibility tree returning structured UI elements in physical pixels.
+pub fn read_ui_tree(hwnd: isize, max_depth: usize, max_children: usize) -> Vec<crate::ui_tree::UiElementNode> {
+    if !accessibility_trusted() {
+        return Vec::new();
+    }
+    let Some(info) = find_info(hwnd, true).or_else(|| find_info(hwnd, false)) else {
+        return Vec::new();
+    };
+    let Some(win) = find_ax_window(&info) else {
+        return Vec::new();
+    };
+
+    const RAW_BUDGET: usize = 450;
+    let deadline = Instant::now() + Duration::from_millis(1500);
+    let scale = main_scale().max(1.0);
+    let mut out = Vec::new();
+    let mut queue: VecDeque<(CfOwned, usize)> = VecDeque::new();
+    queue.push_back((win, 0));
+    let mut visited = 0usize;
+
+    while let Some((el, depth)) = queue.pop_front() {
+        if visited >= RAW_BUDGET || Instant::now() >= deadline {
+            break;
+        }
+        visited += 1;
+
+        if depth > 0 {
+            let role = ax_string(el.as_ptr(), "AXRole").unwrap_or_default();
+            let name = ax_string(el.as_ptr(), "AXTitle")
+                .filter(|s| !s.trim().is_empty())
+                .or_else(|| ax_string(el.as_ptr(), "AXDescription").filter(|s| !s.trim().is_empty()))
+                .or_else(|| ax_string(el.as_ptr(), "AXPlaceholderValue").filter(|s| !s.trim().is_empty()))
+                .unwrap_or_default();
+            let value = ax_string(el.as_ptr(), "AXValue").unwrap_or_default();
+            let rect = match (ax_point(el.as_ptr(), "AXPosition"), ax_size(el.as_ptr(), "AXSize")) {
+                (Some(p), Some(s)) => crate::ui_tree::UiRect {
+                    x: (p.x * scale).round() as i32,
+                    y: (p.y * scale).round() as i32,
+                    w: (s.width * scale).round().max(0.0) as i32,
+                    h: (s.height * scale).round().max(0.0) as i32,
+                },
+                _ => crate::ui_tree::UiRect::default(),
+            };
+            let enabled = ax_bool(el.as_ptr(), "AXEnabled").unwrap_or(true);
+            let focused = ax_bool(el.as_ptr(), "AXFocused").unwrap_or(false);
+
+            out.push(crate::ui_tree::UiElementNode {
+                index: 0,
+                role,
+                name,
+                value,
+                enabled,
+                focused,
+                clickable: false,
+                editable: false,
+                rect,
+                depth,
+            });
+        }
+
+        if depth >= max_depth {
+            continue;
+        }
+
+        let children = ax_copy_attr(el.as_ptr(), "AXVisibleChildren")
+            .or_else(|| ax_copy_attr(el.as_ptr(), "AXChildren"));
+        if let Some(arr) = children {
+            unsafe {
+                if CFGetTypeID(arr.as_ptr()) == CFArrayGetTypeID() {
+                    let count = (CFArrayGetCount(arr.as_ptr()).max(0) as usize).min(max_children);
+                    for i in 0..count {
+                        let child = CFArrayGetValueAtIndex(arr.as_ptr(), i as CFIndex);
+                        if let Some(owned) = retain_cf(child) {
+                            queue.push_back((owned, depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    out
+}
+
+fn find_ax_element_matching(hwnd: isize, target: &crate::ui_tree::UiElementNode) -> Option<CfOwned> {
+    if !accessibility_trusted() {
+        return None;
+    }
+    let info = find_info(hwnd, true).or_else(|| find_info(hwnd, false))?;
+    let win = find_ax_window(&info)?;
+    let scale = main_scale().max(1.0);
+    let (tcx, tcy) = target.rect.center();
+    let deadline = Instant::now() + Duration::from_millis(1200);
+    let mut queue: VecDeque<(CfOwned, usize)> = VecDeque::new();
+    queue.push_back((win, 0));
+    let mut visited = 0usize;
+
+    while let Some((el, depth)) = queue.pop_front() {
+        if visited >= 450 || Instant::now() >= deadline {
+            break;
+        }
+        visited += 1;
+
+        if depth > 0 {
+            if let (Some(p), Some(s)) = (ax_point(el.as_ptr(), "AXPosition"), ax_size(el.as_ptr(), "AXSize")) {
+                let x = (p.x * scale).round() as i32;
+                let y = (p.y * scale).round() as i32;
+                let w = (s.width * scale).round().max(0.0) as i32;
+                let h = (s.height * scale).round().max(0.0) as i32;
+                let cx = x + w / 2;
+                let cy = y + h / 2;
+                if (cx - tcx).abs() <= 6 && (cy - tcy).abs() <= 6 && (w - target.rect.w).abs() <= 8 {
+                    let role = ax_string(el.as_ptr(), "AXRole").unwrap_or_default();
+                    if crate::ui_tree::normalize_role(&role) == target.role {
+                        return Some(el);
+                    }
+                }
+            }
+        }
+
+        if depth >= crate::ui_tree::MAX_DEPTH {
+            continue;
+        }
+
+        let children = ax_copy_attr(el.as_ptr(), "AXVisibleChildren")
+            .or_else(|| ax_copy_attr(el.as_ptr(), "AXChildren"));
+        if let Some(arr) = children {
+            unsafe {
+                if CFGetTypeID(arr.as_ptr()) == CFArrayGetTypeID() {
+                    let count = (CFArrayGetCount(arr.as_ptr()).max(0) as usize)
+                        .min(crate::ui_tree::MAX_CHILDREN_PER_NODE);
+                    for i in 0..count {
+                        let child = CFArrayGetValueAtIndex(arr.as_ptr(), i as CFIndex);
+                        if let Some(owned) = retain_cf(child) {
+                            queue.push_back((owned, depth + 1));
+                        }
+                    }
+                }
+            }
+        }
+    }
+    None
+}
+
+/// Perform a structured action on a macOS UI element: tries native AXPress / AXValue first
+/// (cursor-free), falling back cleanly to focused pointer/keyboard input if unsupported.
+pub fn act_on_ax_element(
+    hwnd: isize,
+    node: &crate::ui_tree::UiElementNode,
+    action: &str,
+    value: &str,
+) -> Result<String, String> {
+    if !accessibility_trusted() {
+        return Err(
+            "macOS Accessibility permission is not granted for Sidekix. Enable it in System Settings -> Privacy & Security -> Accessibility."
+                .into(),
+        );
+    }
+
+    if let Some(el) = find_ax_element_matching(hwnd, node) {
+        ax_set_timeout(el.as_ptr(), 0.8);
+        match action {
+            "click" => {
+                if let Some(act_name) = cf_str("AXPress") {
+                    let err = unsafe { AXUIElementPerformAction(el.as_ptr(), act_name.as_ptr()) };
+                    if err == K_AX_ERROR_SUCCESS {
+                        return Ok("macOS AXPress (cursor-free)".into());
+                    }
+                }
+            }
+            "set_value" => {
+                if let (Some(attr), Some(val_cf)) = (cf_str("AXValue"), cf_str(value)) {
+                    let err = unsafe { AXUIElementSetAttributeValue(el.as_ptr(), attr.as_ptr(), val_cf.as_ptr()) };
+                    if err == K_AX_ERROR_SUCCESS {
+                        return Ok("macOS AXValue (cursor-free)".into());
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+
+    // Fallback: focus the window and click/type at the element's exact center.
+    let (cx, cy) = node.rect.center();
+    let _ = focus_window(hwnd);
+    std::thread::sleep(Duration::from_millis(60));
+    set_cursor(cx, cy);
+    std::thread::sleep(Duration::from_millis(25));
+    mouse_button(0, true);
+    std::thread::sleep(Duration::from_millis(25));
+    mouse_button(0, false);
+
+    if action == "set_value" {
+        std::thread::sleep(Duration::from_millis(40));
+        for ch in value.chars() {
+            send_unicode(ch);
+            std::thread::sleep(Duration::from_millis(8));
+        }
+        return Ok("macOS focused click + type fallback".into());
+    }
+    if action == "focus" {
+        return Ok("macOS focused click".into());
+    }
+    Ok("macOS focused click fallback".into())
 }

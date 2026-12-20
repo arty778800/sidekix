@@ -340,6 +340,27 @@ export function answerPermission(key: number, decision: "allow" | "always" | "de
 }
 
 /** A file Grok wrote with write_file: it becomes an Output card. */
+export interface LivePreviewSvgOption {
+  label: string;
+  svg: string;
+  note?: string;
+}
+
+export type LivePreviewPayload =
+  | {
+      kind: "svg_options";
+      title: string;
+      subtitle?: string;
+      options: LivePreviewSvgOption[];
+    }
+  | {
+      kind: "text_draft";
+      title: string;
+      subtitle?: string;
+      text: string;
+      language?: string;
+    };
+
 export interface ToolOutput {
   name: string;
   path: string;
@@ -440,6 +461,7 @@ export async function askGrok(
     context?: ContextRef[];
     onStep?: (label: string) => void;
     onOutput?: (doc: ToolOutput) => void;
+    onPreview?: (preview: LivePreviewPayload) => void;
     onProgress?: (progress: ChatProgress) => void;
   },
 ): Promise<void> {
@@ -474,6 +496,11 @@ export async function askGrok(
   stops.push(
     await listen<{ id: number; doc: ToolOutput }>("tool-output", (event) => {
       if (event.payload.id === requestId) tools?.onOutput?.(event.payload.doc);
+    }),
+  );
+  stops.push(
+    await listen<{ id: number; preview: LivePreviewPayload }>("tool-preview", (event) => {
+      if (event.payload.id === requestId) tools?.onPreview?.(event.payload.preview);
     }),
   );
   try {

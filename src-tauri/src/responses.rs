@@ -311,7 +311,7 @@ pub fn instructions(settings: &Settings, research: bool, workspace: &str, contex
 fn permission_guide(perms: &std::sync::Mutex<crate::perms::Permissions>) -> String {
     let perms = perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let skill = if perms.tool_off(crate::engage::ACT) { "" } else { crate::engage::SKILL_NOTE };
-    permission_notes(&perms) + skill
+    format!("{}{}{}", permission_notes(&perms), crate::ui_tree::UNIVERSAL_CONTEXT_NOTE, skill)
 }
 
 fn permission_notes(perms: &crate::perms::Permissions) -> String {

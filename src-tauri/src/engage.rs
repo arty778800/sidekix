@@ -540,13 +540,13 @@ pub fn summary(actions: &[Action]) -> String {
     lines.join("\n")
 }
 
-fn same_frame(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
+pub(crate) fn same_frame(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bool {
     (a.0 - b.0).abs() <= 2 && (a.1 - b.1).abs() <= 2 && (a.2 - b.2).abs() <= 2 && (a.3 - b.3).abs() <= 2
 }
 
 // ---------------------------------------------------------------- running the tools
 
-fn pick_window(wanted: &str, stack_index: Option<usize>) -> Result<isize, String> {
+pub(crate) fn pick_window(wanted: &str, stack_index: Option<usize>) -> Result<isize, String> {
     let work_area = crate::latch::meld_work_area();
     if let Some(idx) = stack_index {
         if work_area.is_empty() {

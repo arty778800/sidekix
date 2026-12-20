@@ -171,6 +171,11 @@ export function setWindowMode(mode: "orb" | "chat" | "menu"): Promise<"orb" | "c
   return invoke("set_window_mode", { mode });
 }
 
+/** Uncloaks the main window and hides the Windows resize cover after the resized frame paints. */
+export function revealWindow(): Promise<void> {
+  return invoke("reveal_window");
+}
+
 export function dragWindow(): Promise<void> {
   return invoke("drag_window");
 }

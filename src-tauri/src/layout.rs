@@ -861,6 +861,12 @@ fn store_page(mode: WindowMode, l: &crate::arrange::Layout, foot: (f64, f64)) ->
 
 /// Put the window where `arrange` says for `mode`, anchored at `foot` (screen, physical px).
 /// Returns the page layout.
+/// Screen rectangle (physical px) of the collapsed orb window around foot.
+pub fn collapsed_rect(window: &WebviewWindow, foot: (f64, f64)) -> Option<(i32, i32, i32, i32)> {
+    let (l, _) = compute(window, WindowMode::Orb, foot)?;
+    Some((l.window.x.round() as i32, l.window.y.round() as i32, l.window.w.round() as i32, l.window.h.round() as i32))
+}
+
 pub fn place_arranged(app: &tauri::AppHandle, window: &WebviewWindow, mode: WindowMode, foot: (f64, f64)) -> Result<PageLayout, String> {
     let (l, _) = compute(window, mode, foot).ok_or("No monitor found")?;
     set_rect(

@@ -2289,6 +2289,10 @@ button.stop-btn {
   bottom: auto;
   translate: -50% 0;
 }
+/* Chat morph: the peek shift must win over the rule above (same or higher specificity). */
+.is-up .orb-slot {
+  translate: -50% var(--peek-shift, 0px);
+}
 .orb-anchor [data-orb-trigger] {
   top: calc(152px - 128px * var(--companion-scale, 1)) !important;
   left: calc(90px - 66px * var(--companion-scale, 1)) !important;
@@ -4865,4 +4869,39 @@ html.is-melded .app:not(.is-open):not(.is-menu) button.latch-badge {
 }
 .crew-chip-x:hover {
   background: rgba(255, 255, 255, 0.16);
+}
+
+/* ---- Companion-to-chat morph (one companion element, .orb-slot) ----
+   --peek-shift moves the slot; --panel-sy / --panel-sx grow and squish the panel from its
+   bottom edge. No clip-path: the opaque panel hides the tucked part by itself. */
+.orb-slot {
+  translate: -50% var(--peek-shift, 0px);
+}
+.orb-visual {
+  scale: var(--peek-sx, 1) var(--peek-sy, 1);
+  transform-origin: 50% 152px;
+}
+html.is-peek-morph .orb-panel[data-laid="1"] {
+  transform-origin: 50% 100% !important;
+  transform: scaleX(var(--panel-sx, 1)) scaleY(var(--panel-sy, 1)) !important;
+  transition: none !important;
+}
+/* Panel below the companion: grow from its top edge instead. */
+html.is-peek-morph .app:not(.is-up) .orb-panel[data-laid="1"] {
+  transform-origin: 50% 0% !important;
+}
+@media (prefers-reduced-motion: reduce) {
+  html.is-peek-morph .orb-panel[data-laid="1"] {
+    transform: none !important;
+  }
+}
+
+/* Bottom-anchored companion slot (collapsed orb and chat opened upward).
+   The window's bottom edge stays put when the chat opens upward or closes again, so a slot
+   placed from the bottom never moves on screen, even if the window repaints before the
+   layout variables (--lay-slot-top) catch up. Distance from the window bottom to the slot
+   bottom = below_foot(z) - 28 = 6z - 28 (arrange.rs), the same in both modes. */
+html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
+  top: auto;
+  bottom: calc(6px * var(--companion-scale, 1) - 28px);
 }

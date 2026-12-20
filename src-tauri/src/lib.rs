@@ -33,6 +33,7 @@ mod layout;
 mod mcp;
 mod media;
 mod overlay;
+mod resize_cover;
 mod pick;
 mod responses;
 mod rshift;
@@ -234,6 +235,7 @@ pub fn run() {
             orb_ready,
             orb_layout,
             set_window_mode,
+            reveal_window,
             drag_window,
             orb_bounds,
             orb_move,
@@ -624,11 +626,24 @@ fn set_window_mode(app: tauri::AppHandle, window: WebviewWindow, mode: String) -
             f.1 = crate::arrange::seat_foot_y(work, dpi);
         }
     }
-    match foot {
-        Some(foot) => {
-            layout::place_arranged(&app, &window, next, foot)?;
-        }
-        None => layout::apply_mode(&window, prev, next)?,
+    // Windows: snapshot the companion onto a tiny topmost cover and cloak the main HWND across
+    // the resize so DWM never paints the stale WebView2 DirectComposition surface at the wrong
+    // corner (high-up ghost on open, transparent blink on close). macOS is a no-op.
+    let cover = if prev == WindowMode::Orb {
+        window.outer_position().ok().zip(window.outer_size().ok()).map(|(p, s)| (p.x, p.y, s.width as i32, s.height as i32))
+    } else {
+        foot.and_then(|f| layout::collapsed_rect(&window, f))
+    };
+    if let Some((cx, cy, cw, ch)) = cover {
+        resize_cover::begin(&window, cx, cy, cw, ch);
+    }
+    let placed = match foot {
+        Some(foot) => layout::place_arranged(&app, &window, next, foot).map(|_| ()),
+        None => layout::apply_mode(&window, prev, next),
+    };
+    if let Err(err) = placed {
+        resize_cover::reveal(&window);
+        return Err(err);
     }
     // Blur only while the chat is open. Leaving it on makes dragging the
     // little orb stutter on Windows 11 (Microsoft's blur API, not our loop).
@@ -998,6 +1013,11 @@ fn set_glass(window: &WebviewWindow, on: bool) {
         let _ = window_vibrancy::clear_acrylic(window);
         let _ = window_vibrancy::clear_blur(window);
     }
+}
+
+#[tauri::command]
+fn reveal_window(window: WebviewWindow) {
+    resize_cover::reveal(&window);
 }
 
 #[tauri::command]

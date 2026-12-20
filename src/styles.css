@@ -3612,6 +3612,19 @@ button.dt-text-btn:hover {
   min-height: 44px;
   padding: 0 2px;
 }
+/* The header doubles as the window's drag handle. */
+.chat-head.chat-head-drag {
+  cursor: grab;
+  user-select: none;
+  -webkit-user-select: none;
+}
+.chat-head.chat-head-drag.is-dragging {
+  cursor: grabbing;
+}
+.chat-head.chat-head-drag .chat-head-btns,
+.chat-head.chat-head-drag .chat-head-btns * {
+  cursor: pointer;
+}
 .chat-head-text {
   min-width: 0;
   display: flex;

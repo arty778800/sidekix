@@ -180,6 +180,11 @@ pub fn meld_current() -> Option<MeldState> {
     MELD.lock().ok().and_then(|guard| guard.clone())
 }
 
+/// Whether the companion is stuck to (melded with) a window.
+pub fn is_latched() -> bool {
+    STATE.lock().map(|st| st.anchor != 0).unwrap_or(false)
+}
+
 /// Windows in the active melded work area: anchor first (index 0), followed by stacked windows
 /// behind it (indices 1..), filtered to windows that still exist. Empty when not melded.
 pub fn meld_work_area() -> Vec<isize> {

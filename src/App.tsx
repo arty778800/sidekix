@@ -91,7 +91,6 @@ import {
   latchWatch,
   meldPalette,
   setMeldLook,
-  shortTitle,
   STALE_MS,
   type ChainItem,
 } from "./latch";
@@ -552,7 +551,7 @@ export default function App() {
     }
     for (const item of current.context) releaseContext(item, tabId);
     setTray(tabId, { ...current, context: [] });
-    toast("Context cleared");
+    toast("Context cleared", { id: "context" });
   }
 
   /** Write a document into Sidekix's documents folder and add its card to the Output tray. */
@@ -729,7 +728,7 @@ export default function App() {
     setMessages([]);
     setAttachment(null);
     setTray(activeTabRef.current, EMPTY_TRAY);
-    toast("Tab cleared");
+    toast("Tab cleared", { id: "tab-cleared" });
   }
 
   /** Settings > Clear saved history: every tab goes. */
@@ -809,9 +808,22 @@ export default function App() {
   }
 
   const meldTimer = useRef(0);
+  /** Which edge of the anchor window the companion is stuck to (for placing its status pill inward). */
+  const latchSide = useRef<"left" | "right">("right");
+  /** Tiny status pill on the companion itself ("Stuck", "Unstuck", ...): shows at once, fades out quickly. */
+  const [orbNote, setOrbNote] = useState<{ text: string; side: "left" | "right" | null; key: number } | null>(null);
+  const orbNoteTimer = useRef(0);
+  const orbNoteSeq = useRef(0);
+  function showOrbNote(text: string, side?: "left" | "right" | null) {
+    window.clearTimeout(orbNoteTimer.current);
+    orbNoteSeq.current += 1;
+    setOrbNote({ text, side: side === undefined ? (chainRef.current.length ? latchSide.current : null) : side, key: orbNoteSeq.current });
+    orbNoteTimer.current = window.setTimeout(() => setOrbNote(null), 1700);
+  }
   /** Stick to a window: squish, then melt into its border (the overlay flows in on its own). */
   async function attachTo(hwnd: number, side: "left" | "right", frac: number) {
     const palette = meldPalette(characterById(skinRef.current).id);
+    latchSide.current = side;
     const head = await latchAttach(hwnd, side, frac, palette);
     anchorRef.current = hwnd;
     squish();
@@ -829,7 +841,7 @@ export default function App() {
     anchorRef.current = 0;
     await latchDetach().catch(() => undefined);
     writeChain([]);
-    if (!opts?.quiet) toast("Unstuck");
+    if (!opts?.quiet) showOrbNote("Unstuck", null);
     if (opts?.fall !== false) void settle();
   }
 
@@ -857,7 +869,7 @@ export default function App() {
     const next = [...chainRef.current, { hwnd: target.hwnd, title: target.title, process: target.process, readAt: 0 }];
     writeChain(next);
     squish();
-    toast(`Added ${shortTitle(target.title, 26)} · ${next.length} windows`);
+    showOrbNote(`Added · ${next.length} windows`);
     void readChainItem(target.hwnd);
   }
 
@@ -887,7 +899,7 @@ export default function App() {
     }
     writeChain(next);
     if (!existing) {
-      toast(next.length > 1 ? `Added ${shortTitle(hit.title, 26)} · ${next.length} windows` : `Stuck to ${shortTitle(hit.title, 30)}`);
+      showOrbNote(next.length > 1 ? `Added · ${next.length} windows` : "Stuck", hit.side);
       void readChainItem(hit.hwnd);
     }
     return true;
@@ -899,14 +911,13 @@ export default function App() {
       const next = [...chainRef.current, { hwnd: target.hwnd, title: target.title, process: target.process, readAt: 0 }];
       writeChain(next);
       squish();
-      toast(`Stacked ${shortTitle(target.title, 26)} · ${next.length} windows`);
+      showOrbNote(`Stacked · ${next.length} windows`);
       void readChainItem(target.hwnd);
     },
     stackRemove: (hwnd) => {
       if (hwnd === anchorRef.current || !chainRef.current.some((item) => item.hwnd === hwnd)) return;
-      const item = chainRef.current.find((entry) => entry.hwnd === hwnd);
       writeChain(chainRef.current.filter((entry) => entry.hwnd !== hwnd));
-      toast(`Unstacked ${shortTitle(item?.title ?? "window", 26)}`);
+      showOrbNote("Unstacked");
     },
     drop: onLatchDrop,
     lost: (hwnd) => {
@@ -915,7 +926,7 @@ export default function App() {
         unmeldLook();
         anchorRef.current = 0;
         writeChain([]);
-        toast("The window closed, so I let go.");
+        showOrbNote("Unstuck");
         void settle();
         return;
       }
@@ -1355,7 +1366,7 @@ export default function App() {
         })
         .then((saved) => {
           setSkin(saved.skin || DEFAULT_CHARACTER);
-          toast(`Companion: ${characterById(saved.skin || DEFAULT_CHARACTER).name}`);
+          toast(`Companion: ${characterById(saved.skin || DEFAULT_CHARACTER).name}`, { id: "companion-switch" });
         })
         .catch((err: unknown) => setError(errorText(err)));
     },
@@ -1830,16 +1841,15 @@ export default function App() {
           </svg>
         </div>
       )}
-      {chain.length > 0 && mode === "orb" && (
-        <button
-          type="button"
-          className="latch-badge"
-          title={`Stuck to ${chain.length} window${chain.length === 1 ? "" : "s"}: ${chain.map((item) => shortTitle(item.title, 40)).join(", ")}`}
-          aria-label={`Context chain: ${chain.length} window${chain.length === 1 ? "" : "s"}. Open chat`}
-          onClick={() => void show("chat")}
+      {orbNote && (
+        <div
+          key={orbNote.key}
+          className={`orb-note${orbNote.side ? ` is-${orbNote.side}` : ""}`}
+          role="status"
+          aria-live="polite"
         >
-          {chain.length}
-        </button>
+          {orbNote.text}
+        </div>
       )}
       {mode === "menu" && (
         <RadialMenu
@@ -1894,7 +1904,7 @@ export default function App() {
                     ? ev.target
                     : (ev?.relatedTarget ?? ev?.target)
                   : ev?.target;
-              if (node instanceof Element && node.closest(".orb-hit, .orb-slot")) {
+              if (node instanceof Element && node.closest(".orb-hit, .orb-slot, [data-slot='toast-region'], [data-glass-toast], [data-slot='toast']")) {
                 change.cancel();
                 return;
               }

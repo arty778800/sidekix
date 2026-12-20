@@ -239,6 +239,7 @@ pub fn run() {
             orb_move,
             orb_cursor,
             orb_drag_step,
+            chat_drag_step,
             save_rest_x,
             panel_size,
             orb_log,
@@ -615,7 +616,14 @@ fn set_window_mode(app: tauri::AppHandle, window: WebviewWindow, mode: String) -
     drop(runtime);
     // v0.8.9: one layout function places the window for every mode, anchored at the
     // companion's foot, which stays where it is on the screen.
-    let foot = layout::anchor_foot(&window, prev);
+    let mut foot = layout::anchor_foot(&window, prev);
+    // Opening the chat: unless the companion is melded to a window, seat its foot on the
+    // taskbar line. Clicked mid-bounce it may be in the air, and it must never sit below.
+    if next.is_chat() && !latch::is_latched() {
+        if let (Some(f), Some((work, dpi))) = (foot.as_mut(), layout::work_and_dpi(&window)) {
+            f.1 = crate::arrange::seat_foot_y(work, dpi);
+        }
+    }
     match foot {
         Some(foot) => {
             layout::place_arranged(&app, &window, next, foot)?;
@@ -683,6 +691,20 @@ fn orb_bounds(window: WebviewWindow) -> Result<OrbBounds, String> {
 /// Move the orb window. Called every frame while it flies, so it stays tiny.
 #[tauri::command]
 fn orb_move(window: WebviewWindow, x: i32, y: i32) {
+    // Physics moves only belong to the collapsed companion. Once the chat or menu is open,
+    // a late frame from a bounce that was running when it opened must not move the window.
+    if !buddies::is_buddy(window.label()) {
+        let mode = window
+            .app_handle()
+            .state::<AppState>()
+            .inner
+            .lock()
+            .map(|runtime| runtime.mode)
+            .unwrap_or(WindowMode::Orb);
+        if mode != WindowMode::Orb {
+            return;
+        }
+    }
     let (x, y) = if buddies::is_buddy(window.label()) {
         layout::clamp_collapsed_position(&window, x, y)
     } else {
@@ -739,6 +761,27 @@ fn orb_drag_step(window: WebviewWindow, ox: i32, oy: i32) -> DragStep {
         clamp_chat_move(&window, x, y)
     };
     let _ = window.set_position(PhysicalPosition::new(x, y));
+    DragStep {
+        x,
+        y,
+        down: mouse::left_down(),
+    }
+}
+
+/// One frame of a chat-open drag (the "Ask Grok" header, or the companion while the chat is
+/// open): put the window under the cursor, keeping the grab offset, but clamp the target
+/// to the work area BEFORE moving, and do not move at all when the clamped spot is where the
+/// window already is. Unlike the native OS drag, the window is never drawn past a screen
+/// edge and snapped back, so pushing past the edge while holding the button is steady.
+/// The move still raises WindowEvent::Moved, so the companion's foot anchor is updated.
+#[tauri::command]
+fn chat_drag_step(window: WebviewWindow, ox: i32, oy: i32) -> DragStep {
+    let (cx, cy) = mouse::cursor();
+    let (x, y) = clamp_chat_move(&window, cx - ox, cy - oy);
+    let current = window.outer_position().ok().map(|p| (p.x, p.y));
+    if current != Some((x, y)) {
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
     DragStep {
         x,
         y,

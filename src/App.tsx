@@ -317,6 +317,10 @@ export default function App() {
         setWantOpen(true);
         return;
       }
+      // Stop bounce/toss/settle physics before the window grows into the chat. A physics
+      // frame that lands after the resize would move the big chat window to the small
+      // companion window's coordinates and drop it below the taskbar.
+      setOrbMode(false);
       const actual = await setWindowMode("chat");
       if (token !== showToken.current) return;
       setChatUp(actual === "chatup");
@@ -1835,6 +1839,23 @@ export default function App() {
               change.cancel();
               setSettingsOpen(false);
               return;
+            }
+            // Pressing or focusing the companion while the chat is open must not close it:
+            // the companion is the drag handle for the whole window (chat + companion move together).
+            if (!next && (change.reason === "outside-press" || change.reason === "focus-out")) {
+              const ev = change.event as (Event & { relatedTarget?: EventTarget | null }) | undefined;
+              // focus-out comes from a document focusin: its target is the element that gained focus
+              // (the companion). relatedTarget is the one that lost it (inside the chat), so only fall back to it.
+              const node =
+                change.reason === "focus-out"
+                  ? ev?.type === "focusin"
+                    ? ev.target
+                    : (ev?.relatedTarget ?? ev?.target)
+                  : ev?.target;
+              if (node instanceof Element && node.closest(".orb-hit, .orb-slot")) {
+                change.cancel();
+                return;
+              }
             }
             const passive = change.reason === "focus-out" || change.reason === "window-blur";
             if (passive && keepOpen.current) {

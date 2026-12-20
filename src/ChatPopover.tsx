@@ -6,6 +6,7 @@ import { GrainGlow } from "@/components/GrainGlow";
 import { AmbientBackground, type AmbientShape } from "@/components/AmbientBackground";
 import { listen } from "@tauri-apps/api/event";
 import { panelSize, type PanelSize } from "./api";
+import { beginChatDragOrClick } from "./drag";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Add01Icon, Cancel01Icon, Download04Icon, Settings01Icon } from "@hugeicons/core-free-icons";
 import {
@@ -32,6 +33,8 @@ export interface ChatTabInfo {
 export interface PopoverChange {
   reason: string;
   cancel: () => void;
+  /** The DOM event behind the change (a press outside, a focus change), if any. */
+  event?: Event;
 }
 
 interface ChatPopoverProps {
@@ -199,6 +202,32 @@ export function ChatPopover({
       .then((size) => setPanel(size))
       .catch(() => undefined);
   };
+  // Drag the whole window (chat panel and companion together) by the "Ask Grok" header.
+  // The window is one Tauri window holding both, so moving it moves everything at once, and
+  // Rust's Moved handler clamps it and remembers the companion's new foot (no snap back).
+  // Same path as dragging the companion with the chat open: a cursor-following drag that
+  // clamps to the screen edges before moving, so the edge is a solid wall. The +,
+  // settings and close buttons keep their own clicks.
+  const [headDragging, setHeadDragging] = useState(false);
+  const onHeadPointerDown = (event: ReactPointerEvent<HTMLDivElement>) => {
+    if (event.button !== 0) return;
+    const target = event.target as HTMLElement | null;
+    if (target?.closest("button, a, input, textarea, select, [role='button'], .chat-head-btns")) return;
+    setHeadDragging(true);
+    const end = () => {
+      setHeadDragging(false);
+      window.removeEventListener("pointerup", end, true);
+      window.removeEventListener("pointercancel", end, true);
+      window.removeEventListener("mouseup", end, true);
+      window.removeEventListener("blur", end);
+    };
+    window.addEventListener("pointerup", end, true);
+    window.addEventListener("pointercancel", end, true);
+    window.addEventListener("mouseup", end, true);
+    window.addEventListener("blur", end);
+    beginChatDragOrClick(event);
+  };
+
   const corner = (cx: "w" | "e", cy: "n" | "s") => (
     <div
       key={cx + cy}
@@ -223,14 +252,14 @@ export function ChatPopover({
           from={up ? "bottom" : "top"}
           onOpenChange={(next, details) => {
             if (next) setPressed(true);
-            onOpenChange(next, { reason: String(details.reason), cancel: () => details.cancel() });
+            onOpenChange(next, { reason: String(details.reason), cancel: () => details.cancel(), event: details.event });
           }}
           onOpenChangeComplete={onSettled}
         >
           <GlassPopoverTrigger
             aria-label="Ask Grok"
             data-orb-trigger=""
-            className="pointer-events-auto absolute! top-6! left-6! size-[132px]! h-[132px]! rounded-full! border-0! bg-transparent! p-0! opacity-0! shadow-none! outline-none!"
+            className="pointer-events-none absolute! top-6! left-6! size-[132px]! h-[132px]! rounded-full! border-0! bg-transparent! p-0! opacity-0! shadow-none! outline-none!"
           />
           <GlassPopoverContent
             side={up ? "top" : "bottom"}
@@ -246,7 +275,11 @@ export function ChatPopover({
               <GrainGlow active={showPopover && !hidden} />
             )}
             <div className="orb-panel-content relative z-[1] flex h-full min-h-0 flex-col gap-2">
-              <div className="chat-head">
+              <div
+                className={`chat-head chat-head-drag${headDragging ? " is-dragging" : ""}`}
+                title="Drag to move"
+                onPointerDown={onHeadPointerDown}
+              >
                 <div className="chat-head-text">
                   <GlassPopoverTitle className="chat-title">Ask Grok</GlassPopoverTitle>
                   {talkHint ? <GlassPopoverDescription className="talk-hint">{talkHint}</GlassPopoverDescription> : null}

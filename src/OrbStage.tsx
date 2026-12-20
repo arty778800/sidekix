@@ -7,7 +7,7 @@
 import { useEffect, useRef, useState, type ComponentProps, type CSSProperties } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import type { PcStatus } from "./api";
-import { beginDragOrClick } from "./drag";
+import { beginChatDragOrClick, beginDragOrClick } from "./drag";
 import { motionFx, onFlyerFacing, setFlyerMode, startDrag } from "./companion";
 import { liveLevel } from "./voice";
 import { setFrameCap } from "./frameCap";
@@ -378,7 +378,13 @@ export function OrbStage({
           hideTip();
           wake();
           forward("pointerdown", event.clientX, event.clientY);
-          beginDragOrClick(event, onOpen, () => startDrag());
+          if (live.current.chatOpen) {
+            // Chat open: move the whole window (chat + companion) with the pre-clamped
+            // cursor-following drag, so screen edges are solid walls with no flicker.
+            beginChatDragOrClick(event, onOpen);
+          } else {
+            beginDragOrClick(event, onOpen, () => startDrag());
+          }
         }}
         onContextMenu={(event) => {
           event.preventDefault();

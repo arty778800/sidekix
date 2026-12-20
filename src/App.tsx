@@ -28,6 +28,7 @@ import {
   requestSnip,
   saveTabs,
   saveSettings,
+  revealWindow,
   setWindowMode,
   speak,
   transcribe,
@@ -95,6 +96,8 @@ import {
   type ChainItem,
 } from "./latch";
 import { LatchStrip } from "./LatchStrip";
+import { usePeekMorph } from "./peekMorph";
+import { anchorSlotForChat, anchorSlotBottom, waitForResizePaint } from "./slotAnchor";
 import { buildDocContext, DocChips, type DocChip } from "./DocChips";
 
 type Mode = "orb" | "chat" | "menu";
@@ -322,7 +325,20 @@ export default function App() {
       // frame that lands after the resize would move the big chat window to the small
       // companion window's coordinates and drop it below the taskbar.
       setOrbMode(false);
+      // Anchor the slot to the edge that stays put across the resize, before the window moves.
+      await anchorSlotForChat();
+      const beforeH = window.innerHeight;
       const actual = await setWindowMode("chat");
+      if (token !== showToken.current) {
+        void revealWindow().catch(() => undefined);
+        return;
+      }
+      await waitForResizePaint(beforeH);
+      if (token !== showToken.current) {
+        void revealWindow().catch(() => undefined);
+        return;
+      }
+      await revealWindow().catch(() => undefined);
       if (token !== showToken.current) return;
       setChatUp(actual === "chatup");
       setMode("chat");
@@ -340,12 +356,25 @@ export default function App() {
       }
       if (token !== showToken.current) return;
     }
+    // Leaving chat: keep the slot on the edge that stays put while the window shrinks.
+    if (modeRef.current === "chat") anchorSlotBottom(!!document.querySelector(".app.is-up"));
+    const beforeH = window.innerHeight;
     await setWindowMode(next);
-    if (token !== showToken.current) return;
+    if (token !== showToken.current) {
+      void revealWindow().catch(() => undefined);
+      return;
+    }
     popoverOpen.current = false;
     setChatUp(false);
     setMode(next);
     setSettingsOpen(false);
+    await waitForResizePaint(beforeH);
+    if (token !== showToken.current) {
+      void revealWindow().catch(() => undefined);
+      return;
+    }
+    await revealWindow().catch(() => undefined);
+    if (token !== showToken.current) return;
     setOrbMode(next === "orb");
   }
 
@@ -1755,6 +1784,9 @@ export default function App() {
       void unlisten.then((stop) => stop()).catch(() => undefined);
     };
   }, []);
+
+  // Companion-to-chat morph: the one companion rises to peek over the chat panel and rides back down on close.
+  usePeekMorph(mode === "chat", mode === "chat" && wantOpen, characterById(skin));
 
   // v0.8.18: the panel's border follows what Sidekix is doing.
   const borderState: "idle" | "listening" | "thinking" | "speaking" = listening

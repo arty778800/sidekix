@@ -15,6 +15,7 @@ import { InokRenderer, type InokVariant } from "./inok/renderer";
 import { TENSION_MIX } from "./TensionFigure";
 import type { Character } from "./registry";
 import { GROK_BOT_SHAPES, watchGrokBotShape } from "./grokBotShapes";
+import { isModdableGrokBot, renderGrokBot3DSnapshot, type GrokBotMod } from "./GrokBot3DFigure";
 
 const stills = new Map<string, Promise<string | null>>();
 
@@ -227,10 +228,12 @@ export function CharacterPreview({
   character,
   size,
   visiFigure,
+  grokbotMod = "default",
 }: {
   character: Character;
   size: number;
   visiFigure: FigureName;
+  grokbotMod?: GrokBotMod;
 }) {
   const needsStill = character.type === "fluffy" || character.type === "visi" || character.type === "tension" || character.type === "inok";
   const [still, setStill] = useState<string | null>(null);
@@ -265,6 +268,16 @@ export function CharacterPreview({
     );
   }
   if (character.type === "avatar") {
+    if (isModdableGrokBot(character.id) && grokbotMod !== "default") {
+      const url = renderGrokBot3DSnapshot(grokbotMod, character.id === "grok-white", Math.max(96, size * 2));
+      if (url) {
+        return (
+          <span className="companion-preview" aria-hidden="true" style={{ width: size, height: size }}>
+            <img src={url} alt="" draggable={false} />
+          </span>
+        );
+      }
+    }
     return (
       <span className="companion-preview" aria-hidden="true" style={{ width: size, height: size }}>
         <AvatarStill character={character} size={Math.round(size * 0.96)} />

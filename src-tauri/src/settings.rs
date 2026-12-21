@@ -63,6 +63,9 @@ pub const DEFAULT_SKIN: &str = "art";
 /// v0.9.6: the Visi companion's looks (visi-react's figures) and the one it starts with.
 pub const VISI_FIGURES: &[&str] = &["keeper", "visitor", "sprout", "sentinel", "lantern", "flame", "warden"];
 pub const DEFAULT_VISI_FIGURE: &str = "visitor";
+/// Grok Bot 3D Studio mods for White & Black Grok Bot.
+pub const GROKBOT_MODS: &[&str] = &["default", "neon", "glass", "hologram", "disco", "toon", "particles", "planet", "ghost"];
+pub const DEFAULT_GROKBOT_MOD: &str = "default";
 /// Companions that no longer ship; a saved choice of one of these falls back to `DEFAULT_SKIN`.
 const REMOVED_SKINS: &[&str] = &[
     "question-block", "mikan", "usagi", "kuma", "neko", "maru", "sankaku", "hoshi", "shikaku", "kokoro",
@@ -139,6 +142,8 @@ pub struct Settings {
     pub companion_scale: u32,
     /// v0.9.6: which of Visi's seven figures the Visi companion shows (Settings > Companion > Look).
     pub visi_figure: String,
+    /// Grok Bot 3D Studio mod for White & Black Grok Bot (Settings > Companion > 3D Mod).
+    pub grokbot_mod: String,
     // v0.8.34: the "Say 'Grok'" wake word is gone. An old settings.json that still has
     // "wakeWord" loads fine: serde ignores keys the struct no longer has.
     /// When true, replies stay text. Nothing is spoken.
@@ -226,6 +231,7 @@ impl Default for Settings {
             skin: DEFAULT_SKIN.into(),
             companion_scale: 100,
             visi_figure: DEFAULT_VISI_FIGURE.into(),
+            grokbot_mod: DEFAULT_GROKBOT_MOD.into(),
             muted: false,
             about_me: String::new(),
             voice_id: DEFAULT_VOICE.to_string(),
@@ -324,6 +330,8 @@ impl Settings {
         self.companion_scale = ((self.companion_scale.clamp(50, 200) + 5) / 10 * 10).clamp(50, 200);
         let figure = self.visi_figure.trim().to_ascii_lowercase();
         self.visi_figure = if VISI_FIGURES.contains(&figure.as_str()) { figure } else { DEFAULT_VISI_FIGURE.into() };
+        let gmod = self.grokbot_mod.trim().to_ascii_lowercase();
+        self.grokbot_mod = if GROKBOT_MODS.contains(&gmod.as_str()) { gmod } else { DEFAULT_GROKBOT_MOD.into() };
         self.about_me = self.about_me.trim().chars().take(2000).collect();
         self.user_name = self.user_name.trim().chars().take(80).collect();
         self.talk_mode = if self.talk_mode.trim() == "toggle" {

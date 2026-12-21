@@ -2340,6 +2340,92 @@ button.stop-btn {
   position: absolute;
   pointer-events: none;
 }
+/* ---- Grok Bot 3D Studio mods (GrokBot3DFigure): transparent WebGL canvas, bottom on the foot line ---- */
+.char-grokbot3d {
+  position: absolute;
+  pointer-events: none;
+}
+.grokbot-mod-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 8px;
+  margin-top: 8px;
+}
+.grokbot-mod-option {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  gap: 5px;
+  padding: 8px 6px 7px;
+  position: relative;
+  border-radius: 12px;
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  background: rgba(255, 255, 255, 0.05);
+  cursor: pointer;
+  text-align: center;
+  transition: border-color 120ms ease, background 120ms ease;
+}
+.grokbot-mod-option:hover {
+  border-color: rgba(255, 255, 255, 0.30);
+  background: rgba(255, 255, 255, 0.09);
+}
+.grokbot-mod-option:has(input:checked) {
+  border-color: #3ee0c8;
+  background: rgba(62, 224, 200, 0.12);
+}
+.grokbot-mod-option input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.grokbot-mod-option:has(input:focus-visible) {
+  outline: 2px solid #3ee0c8;
+  outline-offset: 2px;
+}
+.grokbot-mod-option .character-name {
+  font-size: 12px;
+  line-height: 1.2;
+}
+.grokbot-mod-swatch {
+  width: 38px;
+  height: 38px;
+  display: grid;
+  place-items: center;
+}
+.grokbot-mod-swatch img {
+  width: 38px;
+  height: 38px;
+  object-fit: contain;
+  display: block;
+}
+.grokbot-mod-default-orb {
+  width: 26px;
+  height: 26px;
+  border-radius: 999px;
+  background: #14161e;
+  border: 1.5px solid rgba(255, 255, 255, 0.25);
+  position: relative;
+}
+.grokbot-mod-default-orb::before,
+.grokbot-mod-default-orb::after {
+  content: "";
+  position: absolute;
+  top: 9px;
+  width: 3.5px;
+  height: 6.5px;
+  border-radius: 999px;
+  background: #f5f7ff;
+}
+.grokbot-mod-default-orb::before { left: 7px; }
+.grokbot-mod-default-orb::after { right: 7px; }
+.grokbot-mod-default-orb.is-white {
+  background: #f4f6fa;
+  border-color: rgba(20, 22, 30, 0.22);
+}
+.grokbot-mod-default-orb.is-white::before,
+.grokbot-mod-default-orb.is-white::after {
+  background: #14161e;
+}
 .fluffy-play {
   display: flex;
   flex-wrap: wrap;

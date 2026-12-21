@@ -4,6 +4,7 @@
 
 import { useEffect, useRef, useState, type CSSProperties } from "react";
 import { AvatarFigure } from "./AvatarFigure";
+import { GrokBot3DFigure, isModdableGrokBot, useGrokBotMod } from "./GrokBot3DFigure";
 import { FluffyFigure } from "./FluffyFigure";
 import { VisiFigure } from "./VisiFigure";
 import { TensionFigure } from "./TensionFigure";
@@ -44,6 +45,7 @@ function useVisible() {
 }
 
 export function CharacterView({ character, state, facing, paused, error = false, reduced = false }: CharacterViewProps) {
+  const grokbotMod = useGrokBotMod();
   const entry = entryFor(character, state);
   const type = entry.type ?? character.type;
   const visible = useVisible();
@@ -85,6 +87,13 @@ export function CharacterView({ character, state, facing, paused, error = false,
     );
   }
   if (type === "avatar") {
+    if (isModdableGrokBot(character.id) && grokbotMod !== "default") {
+      return (
+        <div className="char-stage" data-state={state}>
+          <GrokBot3DFigure key={character.id} character={character} mod={grokbotMod} state={state} running={running} error={error} />
+        </div>
+      );
+    }
     return (
       <div className="char-stage" data-state={state}>
         <AvatarFigure key={character.id} character={character} state={state} running={running} error={error} />

@@ -13,6 +13,16 @@ import {
 import { CharacterPreview } from "./characters/CharacterPreview";
 import { DesktopCrew } from "./DesktopCrew";
 import { DEFAULT_VISI_FIGURE, isVisiFigure, VISI_FEELINGS, VISI_FIGURES, setVisiFigure, visiPlay } from "./characters/VisiFigure";
+import {
+  DEFAULT_GROKBOT_MOD,
+  GROKBOT_MODS,
+  GROKBOT_MOD_META,
+  isGrokBotMod,
+  isModdableGrokBot,
+  renderGrokBot3DSnapshot,
+  setGrokBotMod,
+  type GrokBotMod,
+} from "./characters/GrokBot3DFigure";
 import { clearHistory, errorText, getSettings, quitApp, saveSettings, type Settings } from "./api";
 import { ActionsEditor } from "./ActionsEditor";
 import { LocalModelSettings, MeldSetting } from "./LocalModelSettings";
@@ -270,6 +280,7 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
 
   const selectedCharacter = characterById(settings.skin || DEFAULT_CHARACTER);
   const visiLook = isVisiFigure(settings.visiFigure) ? settings.visiFigure : DEFAULT_VISI_FIGURE;
+  const grokbotMod: GrokBotMod = isGrokBotMod(settings.grokbotMod) ? settings.grokbotMod : DEFAULT_GROKBOT_MOD;
   return (
     <form className="settings settings-shell" onSubmit={onSave}>
       <nav className="settings-nav" aria-label="Settings sections">
@@ -363,7 +374,7 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                 <legend className="set-label">Character</legend>
                 <p className="set-hint">Who sits on your desktop.</p>
                 <div className="companion-hero" aria-hidden="true">
-                  <CharacterPreview character={selectedCharacter} size={104} visiFigure={visiLook} />
+                  <CharacterPreview character={selectedCharacter} size={104} visiFigure={visiLook} grokbotMod={grokbotMod} />
                   <div className="companion-hero-name">{selectedCharacter.name}</div>
                 </div>
                 <div role="radiogroup" aria-label="Character" className="companion-tiles">
@@ -377,12 +388,47 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                         checked={selectedCharacter.id === character.id}
                         onChange={() => patch({ skin: character.id })}
                       />
-                      <CharacterPreview character={character} size={52} visiFigure={visiLook} />
+                      <CharacterPreview character={character} size={52} visiFigure={visiLook} grokbotMod={grokbotMod} />
                     </label>
                   ))}
                 </div>
               </fieldset>
               <DesktopCrew selected={selectedCharacter.id} />
+              {isModdableGrokBot(selectedCharacter.id) && (
+                <fieldset className="character-picker">
+                  <legend className="set-label">3D Mod</legend>
+                  <p className="set-hint">Customise {selectedCharacter.name} with a 3D Studio style. Adapts automatically to White and Black Grok Bot.</p>
+                  <div role="radiogroup" aria-label="Grok Bot 3D mod" className="grokbot-mod-grid">
+                    {GROKBOT_MODS.map((mod) => {
+                      const isWhite = selectedCharacter.id === "grok-white";
+                      const thumb = mod === "default" ? null : renderGrokBot3DSnapshot(mod, isWhite, 72);
+                      return (
+                        <label key={mod} className="grokbot-mod-option" title={GROKBOT_MOD_META[mod].hint}>
+                          <input
+                            type="radio"
+                            name="grokbot-mod"
+                            value={mod}
+                            checked={grokbotMod === mod}
+                            onChange={() => {
+                              setGrokBotMod(mod);
+                              patch({ grokbotMod: mod });
+                              void saveSettings({ ...settings, grokbotMod: mod }).then(onSaved).catch(() => undefined);
+                            }}
+                          />
+                          <span className="grokbot-mod-swatch" aria-hidden="true">
+                            {thumb ? (
+                              <img src={thumb} alt="" draggable={false} />
+                            ) : (
+                              <span className={isWhite ? "grokbot-mod-default-orb is-white" : "grokbot-mod-default-orb"} />
+                            )}
+                          </span>
+                          <span className="character-name">{GROKBOT_MOD_META[mod].label}</span>
+                        </label>
+                      );
+                    })}
+                  </div>
+                </fieldset>
+              )}
               {characterById(settings.skin || DEFAULT_CHARACTER).type === "fluffy" && (
                 <fieldset className="character-picker">
                   <legend className="set-label">Moods and gestures</legend>

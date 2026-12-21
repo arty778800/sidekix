@@ -844,7 +844,7 @@ impl Host for AppHost {
             }
             let _guard = AskGuard(key);
             crate::rshift::log(&self.app, &format!("tool: asking to {} {}", ask.action, ask.path));
-            let _ = self.app.emit("tool-permission", json!({ "key": key, "id": self.request_id, "ask": ask }));
+            let _ = self.app.emit_to(crate::buddies::approval_target(&self.app, self.request_id), "tool-permission", json!({ "key": key, "id": self.request_id, "ask": ask }));
             // v0.9.5.3: bring Sidekix to the front so the card is above the browser and reachable.
             crate::approval::raise_for_approval(&self.app);
             // v0.9.5.3: no answer within 30 seconds counts as Deny.

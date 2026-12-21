@@ -86,7 +86,7 @@ fn finish(points: Vec<(i32, i32)>) {
         use tauri::Emitter;
         let screen = virtual_screen();
         let Some((l, t, r, b)) = snip_rect(&points, screen) else { return };
-        let _ = app.emit("area-start", ());
+        let _ = app.emit_to(crate::buddies::active_chat(app), "area-start", ());
         // Let the stroke overlay disappear before the screen is copied.
         std::thread::sleep(std::time::Duration::from_millis(90));
         match winctx::capture_area(l, t, r, b).and_then(winctx::encode_jpeg) {
@@ -99,10 +99,10 @@ fn finish(points: Vec<(i32, i32)>) {
                     width,
                     height,
                 };
-                let _ = app.emit("area-shot", shot);
+                let _ = app.emit_to(crate::buddies::active_chat(app), "area-shot", shot);
             }
             Err(err) => {
-                let _ = app.emit("window-shot-error", err);
+                let _ = app.emit_to(crate::buddies::active_chat(app), "window-shot-error", err);
             }
         }
     });

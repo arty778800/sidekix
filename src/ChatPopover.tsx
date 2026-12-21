@@ -75,6 +75,10 @@ interface ChatPopoverProps {
   providerLabel?: string;
   /** Phase 2: flavor id when a subscription CLI answered. */
   providerFlavor?: string;
+  /** Full parity: a spawned companion's chat shows its own name instead of "Ask Grok". */
+  title?: string;
+  /** Full parity: a spawned companion's provider picker, right after the provider pill. */
+  headerExtra?: ReactNode;
   children: ReactNode;
 }
 
@@ -108,6 +112,8 @@ export function ChatPopover({
   providerFallbackReason,
   providerLabel,
   providerFlavor,
+  title,
+  headerExtra,
   children,
 }: ChatPopoverProps) {
   // Mounted closed first, so the popover has an orb-sized button to unfold from.
@@ -293,7 +299,7 @@ export function ChatPopover({
               >
                 <div className="chat-head-text">
                   <div className="chat-title-row">
-                    <GlassPopoverTitle className="chat-title">Ask Grok</GlassPopoverTitle>
+                    <GlassPopoverTitle className="chat-title">{title ?? "Ask Grok"}</GlassPopoverTitle>
                     <OrbTip
                       text={providerPillTip(providerMode, providerFallbackReason, providerLabel)}
                     >
@@ -307,6 +313,7 @@ export function ChatPopover({
                               : "API"}
                       </span>
                     </OrbTip>
+                    {headerExtra}
                   </div>
                   {talkHint ? <GlassPopoverDescription className="talk-hint">{talkHint}</GlassPopoverDescription> : null}
                 </div>

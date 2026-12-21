@@ -63,6 +63,10 @@ pub fn on_destroyed(app: &AppHandle, label: &str) {
         })
         .unwrap_or(false);
     close_chat_for(app, label);
+    forget_chain(label);
+    forget_mode(label);
+    crate::layout::forget_anchor(label);
+    crate::latch::forget_owner(app, label);
     if removed {
         changed(app);
     }
@@ -222,6 +226,7 @@ fn spawn_one(app: &AppHandle, skin: &str) -> Result<(), String> {
         .unwrap_or((lw * area.scale, lh * area.scale));
     let (x, y) = slot_position(app, &area, size);
     let _ = window.set_position(PhysicalPosition::new(x, y));
+    clamp_buddy_on_screen(app, &window);
     if let Ok(mut buddies) = BUDDIES.lock() {
         buddies.push((label.clone(), skin.to_string()));
     }
@@ -233,6 +238,8 @@ fn spawn_one(app: &AppHandle, skin: &str) -> Result<(), String> {
     if main_visible {
         let _ = window.show();
     }
+    // Showing can move a fresh window onto its monitor; make sure it is fully on screen.
+    clamp_buddy_on_screen(app, &window);
     Ok(())
 }
 
@@ -387,6 +394,7 @@ pub fn rescale(app: &AppHandle) {
         let _ = window.set_size(tauri::PhysicalSize::new(nw.max(1) as u32, nh.max(1) as u32));
         let (x, y) = layout::clamp_collapsed_position(&window, x, y);
         let _ = window.set_position(PhysicalPosition::new(x, y));
+        clamp_buddy_on_screen(app, &window);
     }
     let _ = app.emit("crew-settings", ());
 }
@@ -456,8 +464,23 @@ fn buddy_label_for_chat(chat: &str) -> String {
     format!("{PREFIX}{}", chat.trim_start_matches(CHAT_PREFIX))
 }
 
-/// Place the chat window beside the buddy: to its left if there is room, else right,
-/// bottom-aligned with the buddy's foot and clamped inside the work area.
+/// Margin around the panel inside a buddy chat window (CSS px), matching the CSS inset.
+const CHAT_MARGIN: f64 = 6.0;
+
+/// The buddy chat window size (logical px): exactly the main chat panel, plus the margin.
+fn chat_size() -> (f64, f64) {
+    let (pw, ph) = crate::layout::panel_size();
+    if pw > 0.0 && ph > 0.0 {
+        (pw + 2.0 * CHAT_MARGIN, ph + 2.0 * CHAT_MARGIN)
+    } else {
+        (CHAT_W, CHAT_H)
+    }
+}
+
+/// Size the chat like the main panel (companion zoom does not scale the panel) and place it
+/// right above its buddy, centred on the buddy, like the main chat opens above the main
+/// companion. If there is no room above, it opens just below the buddy. Always clamped inside
+/// the monitor work area. All physical px.
 fn place_chat(app: &AppHandle, buddy: &WebviewWindow, chat: &WebviewWindow) {
     let (Ok(bpos), Ok(bsize)) = (buddy.outer_position(), buddy.outer_size()) else { return };
     let monitor = buddy
@@ -466,26 +489,51 @@ fn place_chat(app: &AppHandle, buddy: &WebviewWindow, chat: &WebviewWindow) {
         .flatten()
         .or_else(|| app.primary_monitor().ok().flatten());
     let scale = buddy.scale_factor().unwrap_or(1.0);
-    let (cw, ch) = chat
-        .outer_size()
-        .map(|s| (s.width as f64, s.height as f64))
-        .unwrap_or((CHAT_W * scale, CHAT_H * scale));
-    let (bx, by) = (bpos.x as f64, bpos.y as f64);
-    let (bw, bh) = (bsize.width as f64, bsize.height as f64);
-    let gap = CHAT_GAP * scale;
+    let (lw, lh) = chat_size();
+    let mut cw = lw * scale;
+    let mut ch = lh * scale;
     let (ax, ay, aw, ah) = match &monitor {
         Some(m) => {
             let wa = m.work_area();
             (wa.position.x as f64, wa.position.y as f64, wa.size.width as f64, wa.size.height as f64)
         }
-        None => (bx - cw, by - ch, cw * 3.0, ch * 2.0),
+        None => (bpos.x as f64 - cw, bpos.y as f64 - ch, cw * 3.0, ch * 3.0),
     };
-    let left = bx - gap - cw;
-    let mut x = if left >= ax { left } else { bx + bw + gap };
+    cw = cw.min(aw);
+    ch = ch.min(ah);
+    let _ = chat.set_size(tauri::LogicalSize::new(cw / scale, ch / scale));
+    let (bx, by) = (bpos.x as f64, bpos.y as f64);
+    let (bw, bh) = (bsize.width as f64, bsize.height as f64);
+    let gap = CHAT_GAP * scale;
+    let mut x = bx + bw / 2.0 - cw / 2.0;
     x = x.max(ax).min((ax + aw - cw).max(ax));
-    let mut y = by + bh - ch;
+    // Above: the panel's bottom edge sits a small gap above the buddy window's top.
+    let mut y = by - gap - ch;
+    if y < ay {
+        let below = by + bh + gap;
+        y = if below + ch <= ay + ah { below } else { ay };
+    }
     y = y.max(ay).min((ay + ah - ch).max(ay));
     let _ = chat.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
+/// Keep a crew companion window fully inside its monitor's work area.
+fn clamp_buddy_on_screen(app: &AppHandle, window: &WebviewWindow) {
+    let (Ok(pos), Ok(size)) = (window.outer_position(), window.outer_size()) else { return };
+    let monitor = window
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let Some(m) = monitor else { return };
+    let wa = m.work_area();
+    let (ax, ay, aw, ah) = (wa.position.x, wa.position.y, wa.size.width as i32, wa.size.height as i32);
+    let (w, h) = (size.width as i32, size.height as i32);
+    let x = pos.x.max(ax).min((ax + aw - w).max(ax));
+    let y = pos.y.max(ay).min((ay + ah - h).max(ay));
+    if (x, y) != (pos.x, pos.y) {
+        let _ = window.set_position(PhysicalPosition::new(x, y));
+    }
 }
 
 /// Toggle the calling buddy's chat window. Returns true when it is now open.
@@ -515,9 +563,8 @@ async fn toggle_chat_for(app: &AppHandle, label: &str) -> Result<bool, String> {
         let _ = chat.emit("buddy-chat-shown", ());
         return Ok(true);
     }
-    let scale = window.scale_factor().unwrap_or(1.0);
-    let zoom = layout::zoom();
-    let _ = scale;
+    // Same compact panel as the main Sidekix chat (the panel is not scaled by companion zoom).
+    let (cw, chh) = chat_size();
     let chat = WebviewWindowBuilder::new(app, &chat_label, WebviewUrl::App("index.html".into()))
         .title("Sidekix crew chat")
         .decorations(false)
@@ -530,7 +577,7 @@ async fn toggle_chat_for(app: &AppHandle, label: &str) -> Result<bool, String> {
         .skip_taskbar(true)
         .focused(true)
         .visible(false)
-        .inner_size(CHAT_W * zoom, CHAT_H * zoom)
+        .inner_size(cw, chh)
         .build()
         .map_err(|err| format!("Could not open the companion chat: {err}"))?;
     place_chat(&app, &window, &chat);
@@ -564,10 +611,13 @@ pub struct BuddyChatInfo {
 #[tauri::command]
 pub fn buddy_chat_info(app: AppHandle, window: WebviewWindow) -> Result<BuddyChatInfo, String> {
     let label = window.label().to_string();
-    if !is_buddy_chat(&label) {
+    let buddy_id = if is_buddy(&label) {
+        label.clone()
+    } else if is_buddy_chat(&label) {
+        buddy_label_for_chat(&label)
+    } else {
         return Err("Not a companion chat.".into());
-    }
-    let buddy_id = buddy_label_for_chat(&label);
+    };
     let skin = list()
         .into_iter()
         .find(|b| b.id == buddy_id)
@@ -616,4 +666,213 @@ pub async fn buddy_open_chat(app: AppHandle, id: String) -> Result<bool, String>
         }
     }
     toggle_chat_for(&app, &id).await
+}
+
+// ---------------------------------------------------------------------------
+// Full parity: spawned companions render the main Sidekix chat UI. Hotkeys, snips and
+// captures go to whichever chat the user is working in (a focused buddy chat, else main),
+// and tool approval asks go to the chat whose request raised them.
+// ---------------------------------------------------------------------------
+
+/// Request ids at or above this belong to spawned companions: 1_000_000 + N * 100_000 + counter.
+pub const BUDDY_REQUEST_BASE: u32 = 1_000_000;
+
+/// The chat window that owns a request id.
+pub fn chat_for_request(request_id: u32) -> String {
+    if request_id < BUDDY_REQUEST_BASE {
+        return "main".into();
+    }
+    let n = (request_id - BUDDY_REQUEST_BASE) / 100_000;
+    format!("{PREFIX}{n}")
+}
+
+static ACTIVE_CHAT: Mutex<String> = Mutex::new(String::new());
+static SNIP_TARGET: Mutex<String> = Mutex::new(String::new());
+
+fn usable_chat(app: &AppHandle, label: &str) -> bool {
+    label == "main" || (is_buddy(label) && app.get_webview_window(label).map(|w| w.is_visible().unwrap_or(false)).unwrap_or(false))
+}
+
+/// A chat window gained focus: remember it as the one hotkeys talk to.
+pub fn note_focus(label: &str, focused: bool) {
+    if !focused {
+        return;
+    }
+    if label == "main" || is_buddy(label) {
+        if let Ok(mut active) = ACTIVE_CHAT.lock() {
+            *active = label.to_string();
+        }
+    }
+}
+
+/// The chat window hotkeys and captures should reach.
+pub fn active_chat(app: &AppHandle) -> String {
+    for (label, window) in app.webview_windows() {
+        if (label == "main" || is_buddy(&label)) && window.is_focused().unwrap_or(false) && usable_chat(app, &label) {
+            return label;
+        }
+    }
+    let stored = ACTIVE_CHAT.lock().map(|a| a.clone()).unwrap_or_default();
+    if !stored.is_empty() && usable_chat(app, &stored) {
+        stored
+    } else {
+        "main".into()
+    }
+}
+
+static PTT_TARGET: Mutex<String> = Mutex::new(String::new());
+
+/// Push-to-talk: the press picks the chat, the release and cancel go to the same chat.
+pub fn ptt_chat(app: &AppHandle, pressed: bool) -> String {
+    if pressed {
+        let target = active_chat(app);
+        if let Ok(mut t) = PTT_TARGET.lock() {
+            *t = target.clone();
+        }
+        return target;
+    }
+    let stored = PTT_TARGET.lock().map(|t| t.clone()).unwrap_or_default();
+    if !stored.is_empty() && usable_chat(app, &stored) {
+        stored
+    } else {
+        "main".into()
+    }
+}
+
+/// Remember which chat started a snip, so the snip result goes back to it.
+pub fn note_snip_start(app: &AppHandle) {
+    let target = active_chat(app);
+    if let Ok(mut snip) = SNIP_TARGET.lock() {
+        *snip = target;
+    }
+}
+
+/// The snip overlay hands its result to the chat that started it.
+#[tauri::command]
+pub fn snip_target(app: AppHandle) -> String {
+    let stored = SNIP_TARGET.lock().map(|s| s.clone()).unwrap_or_default();
+    if !stored.is_empty() && usable_chat(&app, &stored) {
+        stored
+    } else {
+        "main".into()
+    }
+}
+
+/// Where a tool approval ask for `request_id` should appear.
+pub fn approval_target(app: &AppHandle, request_id: u32) -> String {
+    let label = chat_for_request(request_id);
+    if usable_chat(app, &label) {
+        label
+    } else {
+        "main".into()
+    }
+}
+
+// Per-buddy melded window chain, published by the buddy stage and read by its chat window.
+static CHAINS: Mutex<Option<std::collections::HashMap<String, serde_json::Value>>> = Mutex::new(None);
+
+#[tauri::command]
+pub fn buddy_chain_set(app: AppHandle, window: WebviewWindow, chain: serde_json::Value) -> Result<(), String> {
+    let label = window.label().to_string();
+    let buddy = if is_buddy(&label) { label.clone() } else if is_buddy_chat(&label) { buddy_label_for_chat(&label) } else { return Ok(()); };
+    if let Ok(mut chains) = CHAINS.lock() {
+        chains.get_or_insert_with(Default::default).insert(buddy.clone(), chain.clone());
+    }
+    let _ = app.emit_to(chat_label_for(&buddy), "buddy-chain", chain.clone());
+    let _ = app.emit_to(buddy.as_str(), "buddy-chain", chain);
+    Ok(())
+}
+
+#[tauri::command]
+pub fn buddy_chain_get(window: WebviewWindow) -> serde_json::Value {
+    let label = window.label().to_string();
+    let buddy = if is_buddy(&label) { label.clone() } else if is_buddy_chat(&label) { buddy_label_for_chat(&label) } else { return serde_json::json!([]); };
+    CHAINS
+        .lock()
+        .ok()
+        .and_then(|c| c.as_ref().and_then(|m| m.get(&buddy).cloned()))
+        .unwrap_or_else(|| serde_json::json!([]))
+}
+
+pub fn forget_chain(buddy: &str) {
+    if let Ok(mut chains) = CHAINS.lock() {
+        if let Some(map) = chains.as_mut() {
+            map.remove(buddy);
+        }
+    }
+}
+
+#[cfg(test)]
+mod parity_tests {
+    use super::*;
+
+    #[test]
+    fn request_ids_map_back_to_their_chat_window() {
+        assert_eq!(chat_for_request(1), "main");
+        assert_eq!(chat_for_request(999_999), "main");
+        assert_eq!(chat_for_request(1_100_001), "buddy-1");
+        assert_eq!(chat_for_request(1_200_042), "buddy-2");
+        assert_eq!(chat_for_request(1_300_007), "buddy-3");
+    }
+
+    #[test]
+    fn chat_labels_round_trip() {
+        assert_eq!(chat_label_for("buddy-4"), "buddychat-4");
+        assert_eq!(buddy_label_for_chat("buddychat-4"), "buddy-4");
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Unified spawned companions: each buddy-N window is a full Sidekix companion window that
+// expands into its own chat exactly like main. Its window mode is kept per buddy here; main
+// keeps using AppState.
+// ---------------------------------------------------------------------------
+
+static MODES: Mutex<Option<std::collections::HashMap<String, crate::layout::WindowMode>>> = Mutex::new(None);
+
+/// The window mode of a companion window (main or buddy-N).
+pub fn window_mode(app: &AppHandle, label: &str) -> crate::layout::WindowMode {
+    if is_buddy(label) {
+        return MODES
+            .lock()
+            .ok()
+            .and_then(|m| m.as_ref().and_then(|m| m.get(label).copied()))
+            .unwrap_or(crate::layout::WindowMode::Orb);
+    }
+    app.state::<crate::AppState>()
+        .inner
+        .lock()
+        .map(|runtime| runtime.mode)
+        .unwrap_or(crate::layout::WindowMode::Orb)
+}
+
+/// Remember a companion window's mode.
+pub fn set_window_mode_for(app: &AppHandle, label: &str, mode: crate::layout::WindowMode) {
+    if is_buddy(label) {
+        if let Ok(mut modes) = MODES.lock() {
+            modes.get_or_insert_with(Default::default).insert(label.to_string(), mode);
+        }
+        return;
+    }
+    if let Ok(mut runtime) = app.state::<crate::AppState>().inner.lock() {
+        runtime.mode = mode;
+    }
+}
+
+pub fn forget_mode(label: &str) {
+    if let Ok(mut modes) = MODES.lock() {
+        if let Some(m) = modes.as_mut() {
+            m.remove(label);
+        }
+    }
+}
+
+/// Settings > Desktop crew: open this companion's own chat inside its own window, the same
+/// way clicking the main companion opens the main chat.
+#[tauri::command]
+pub fn buddy_request_chat(app: AppHandle, id: String) -> Result<(), String> {
+    if !is_buddy(&id) || app.get_webview_window(&id).is_none() {
+        return Err("That companion is not on the desktop.".into());
+    }
+    app.emit_to(id.as_str(), "buddy-open-chat", ()).map_err(|e| e.to_string())
 }

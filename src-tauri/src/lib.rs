@@ -198,26 +198,23 @@ pub fn run() {
     }
     if let WindowEvent::Moved(pos) = event {
                 // v0.8.4: an OS drag of the panel header must not push the panel off the top.
-                if window.label() == "main" {
-                    if let Some(webview) = window.app_handle().get_webview_window("main") {
+                if window.label() == "main" || buddies::is_buddy(window.label()) {
+                    if let Some(webview) = window.app_handle().get_webview_window(window.label()) {
                         let (x, y) = clamp_chat_move(&webview, pos.x, pos.y);
                         if (x, y) != (pos.x, pos.y) {
                             let _ = webview.set_position(PhysicalPosition::new(x, y));
                         }
                         // v0.8.9: the companion was dragged; its foot is the anchor for the next layout.
-                        let mode = webview
-                            .app_handle()
-                            .state::<AppState>()
-                            .inner
-                            .lock()
-                            .map(|runtime| runtime.mode)
-                            .unwrap_or(WindowMode::Orb);
+                        let mode = buddies::window_mode(&webview.app_handle().clone(), webview.label());
                         layout::note_moved(&webview, mode);
                     }
                 }
             }
             if let WindowEvent::Destroyed = event {
                 buddies::on_destroyed(window.app_handle(), window.label());
+            }
+            if let WindowEvent::Focused(focused) = event {
+                buddies::note_focus(window.label(), *focused);
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
                 if buddies::is_buddy_chat(window.label()) {
@@ -282,8 +279,12 @@ pub fn run() {
             buddies::buddy_set_provider_override,
             buddies::buddy_toggle_chat,
             buddies::buddy_open_chat,
+            buddies::buddy_request_chat,
             buddies::buddy_chat_hide,
             buddies::buddy_chat_info,
+            buddies::buddy_chain_set,
+            buddies::buddy_chain_get,
+            buddies::snip_target,
             voice::transcribe,
             voice::speak,
             files::read_drop,
@@ -485,7 +486,7 @@ fn run_hotkey(app: &tauri::AppHandle, id: &str, pressed: bool) {
         Some("talk") => {
             // Hold to record, release to send. The page owns the microphone.
             rshift::log(app, if pressed { "talk shortcut pressed -> ptt start" } else { "talk shortcut released -> ptt stop" });
-            let _ = app.emit("ptt", pressed);
+            let _ = app.emit_to(buddies::ptt_chat(app, pressed), "ptt", pressed);
         }
         Some("snip") => {
             if pressed {
@@ -503,7 +504,7 @@ fn run_hotkey(app: &tauri::AppHandle, id: &str, pressed: bool) {
         Some("palette") => {
             if pressed {
                 open_for_page(app);
-                let _ = app.emit("open-palette", ());
+                let _ = app.emit_to(buddies::active_chat(app), "open-palette", ());
             }
         }
         Some("selection") => {
@@ -514,7 +515,7 @@ fn run_hotkey(app: &tauri::AppHandle, id: &str, pressed: bool) {
                 let pick = def.pick.clone();
                 thread::spawn(move || match selection::copy(&app) {
                     Ok(Some(text)) => {
-                        let _ = app.emit("selection", serde_json::json!({ "text": text, "pick": pick }));
+                        let _ = app.emit_to(buddies::active_chat(&app), "selection", serde_json::json!({ "text": text, "pick": pick }));
                     }
                     Ok(None) => notify(&app, "Sidekix", "Highlight some text first, then press the shortcut."),
                     Err(err) => notify(&app, "Sidekix", &err),
@@ -526,7 +527,7 @@ fn run_hotkey(app: &tauri::AppHandle, id: &str, pressed: bool) {
                 if def.panel {
                     open_for_page(app);
                 }
-                let _ = app.emit("ability", id.to_string());
+                let _ = app.emit_to(buddies::active_chat(app), "ability", id.to_string());
             }
         }
     }
@@ -597,30 +598,28 @@ fn reveal(app: &tauri::AppHandle, window: &WebviewWindow) {
 /// v0.8.9: the current layout from `arrange`, for the page to place the slot and panel.
 #[tauri::command]
 fn orb_layout(app: tauri::AppHandle, window: WebviewWindow) -> Option<layout::PageLayout> {
-    if let Some(page) = layout::last_page_layout() {
+    if let Some(page) = layout::last_page_layout(window.label()) {
         return Some(page);
     }
-    let mode = app
-        .state::<AppState>()
-        .inner
-        .lock()
-        .map(|runtime| runtime.mode)
-        .unwrap_or(layout::WindowMode::Orb);
+    let mode = buddies::window_mode(&app, window.label());
     let foot = layout::anchor_foot(&window, mode)?;
     layout::place_arranged(&app, &window, mode, foot).ok()
 }
 
 #[tauri::command]
 fn orb_ready(app: tauri::AppHandle, window: WebviewWindow) -> Result<(), String> {
+    // Spawned companions are placed and shown by buddies.rs; never seat them as the main orb.
+    if buddies::is_buddy(window.label()) {
+        return Ok(());
+    }
     reveal(&app, &window);
     Ok(())
 }
 
 #[tauri::command]
 fn set_window_mode(app: tauri::AppHandle, window: WebviewWindow, mode: String) -> Result<String, String> {
-    let state = app.state::<AppState>();
-    let mut runtime = state.inner.lock().expect("orb state");
-    let prev = runtime.mode;
+    let label = window.label().to_string();
+    let prev = buddies::window_mode(&app, &label);
     let mut next = WindowMode::parse(&mode);
     if next.is_chat() {
         if prev.is_chat() {
@@ -636,14 +635,13 @@ fn set_window_mode(app: tauri::AppHandle, window: WebviewWindow, mode: String) -
     if prev == next {
         return Ok(next.name().to_string());
     }
-    runtime.mode = next;
-    drop(runtime);
+    buddies::set_window_mode_for(&app, &label, next);
     // v0.8.9: one layout function places the window for every mode, anchored at the
     // companion's foot, which stays where it is on the screen.
     let mut foot = layout::anchor_foot(&window, prev);
     // Opening the chat: unless the companion is melded to a window, seat its foot on the
     // taskbar line. Clicked mid-bounce it may be in the air, and it must never sit below.
-    if next.is_chat() && !latch::is_latched() {
+    if next.is_chat() && !latch::is_latched_owner(&label) {
         if let (Some(f), Some((work, dpi))) = (foot.as_mut(), layout::work_and_dpi(&window)) {
             f.1 = crate::arrange::seat_foot_y(work, dpi);
         }
@@ -730,17 +728,9 @@ fn orb_bounds(window: WebviewWindow) -> Result<OrbBounds, String> {
 fn orb_move(window: WebviewWindow, x: i32, y: i32) {
     // Physics moves only belong to the collapsed companion. Once the chat or menu is open,
     // a late frame from a bounce that was running when it opened must not move the window.
-    if !buddies::is_buddy(window.label()) {
-        let mode = window
-            .app_handle()
-            .state::<AppState>()
-            .inner
-            .lock()
-            .map(|runtime| runtime.mode)
-            .unwrap_or(WindowMode::Orb);
-        if mode != WindowMode::Orb {
-            return;
-        }
+    let mode = buddies::window_mode(&window.app_handle().clone(), window.label());
+    if mode != WindowMode::Orb {
+        return;
     }
     let (x, y) = if buddies::is_buddy(window.label()) {
         layout::clamp_collapsed_position(&window, x, y)
@@ -753,13 +743,7 @@ fn orb_move(window: WebviewWindow, x: i32, y: i32) {
 /// v0.8.4: while the chat panel is open, keep the expanded window's top and sides inside the
 /// work area when the companion is dragged or moved.
 fn clamp_chat_move(window: &WebviewWindow, x: i32, y: i32) -> (i32, i32) {
-    let mode = window
-        .app_handle()
-        .state::<AppState>()
-        .inner
-        .lock()
-        .map(|runtime| runtime.mode)
-        .unwrap_or(WindowMode::Orb);
+    let mode = buddies::window_mode(&window.app_handle().clone(), window.label());
     if !mode.is_chat() {
         // v0.8.7: collapsed, keep the visible companion above the taskbar too.
         return layout::clamp_collapsed_position(window, x, y);
@@ -792,11 +776,7 @@ struct DragStep {
 fn orb_drag_step(window: WebviewWindow, ox: i32, oy: i32) -> DragStep {
     let (cx, cy) = mouse::cursor();
     let (x, y) = (cx - ox, cy - oy);
-    let (x, y) = if buddies::is_buddy(window.label()) {
-        layout::clamp_collapsed_position(&window, x, y)
-    } else {
-        clamp_chat_move(&window, x, y)
-    };
+    let (x, y) = clamp_chat_move(&window, x, y);
     let _ = window.set_position(PhysicalPosition::new(x, y));
     DragStep {
         x,
@@ -1066,12 +1046,7 @@ fn panel_size(
 ) -> Result<PanelSize, String> {
     if let (Some(w), Some(h)) = (width, height) {
         let (pref_w, pref_h) = layout::set_preferred_panel(w, h);
-        let mode = app
-            .state::<AppState>()
-            .inner
-            .lock()
-            .map(|runtime| runtime.mode)
-            .unwrap_or(WindowMode::Orb);
+        let mode = buddies::window_mode(&app, window.label());
         refit_chat(&app, &window, mode)?;
         if save.unwrap_or(false) {
             // Remember what the user picked, not a size shrunk to fit the screen.
@@ -1357,6 +1332,7 @@ fn request_snip(app: tauri::AppHandle) {
 }
 
 fn start_snip(app: &tauri::AppHandle) {
+    buddies::note_snip_start(app);
     {
         let state = app.state::<AppState>();
         let mut runtime = state.inner.lock().expect("orb state");
@@ -1378,13 +1354,13 @@ fn start_snip(app: &tauri::AppHandle) {
                 if let Err(err) = open_snip_window(&app) {
                     eprintln!("Sidekix: {err}");
                     finish_snip_window(&app);
-                    let _ = app.emit("snip-error", err);
+                    let _ = app.emit_to(buddies::snip_target(app.clone()), "snip-error", err);
                 }
             }
             Err(err) => {
                 eprintln!("Sidekix: {err}");
                 finish_snip_window(&app);
-                let _ = app.emit("snip-error", err);
+                let _ = app.emit_to(buddies::snip_target(app.clone()), "snip-error", err);
             }
         }
     });
@@ -1452,10 +1428,10 @@ fn send_shot(app: &tauri::AppHandle, target: Option<isize>, outline: bool) {
     });
     match shot {
         Ok(shot) => {
-            let _ = app.emit("window-shot", shot);
+            let _ = app.emit_to(buddies::active_chat(app), "window-shot", shot);
         }
         Err(err) => {
-            let _ = app.emit("window-shot-error", err);
+            let _ = app.emit_to(buddies::active_chat(app), "window-shot-error", err);
         }
     }
 }
@@ -1465,7 +1441,7 @@ fn send_shot(app: &tauri::AppHandle, target: Option<isize>, outline: bool) {
 pub(crate) fn show_target(app: &tauri::AppHandle, target: isize) {
     let Some(rect) = winctx::frame_rect(target) else { return };
     let (title, _) = winctx::describe(target);
-    let _ = app.emit("capture-target", serde_json::json!({ "title": title }));
+    let _ = app.emit_to(buddies::active_chat(app), "capture-target", serde_json::json!({ "title": title }));
     let already = overlay::outline_visible() == Some(rect);
     overlay::outline_show(rect);
     thread::sleep(Duration::from_millis(if already { 250 } else { 600 }));

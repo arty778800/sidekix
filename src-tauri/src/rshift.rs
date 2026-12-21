@@ -522,7 +522,7 @@ fn install(app: tauri::AppHandle) -> Result<(), String> {
                         log(&app_for_loop, &format!("another key during {}: push-to-talk cancelled", BARE_NAMES[i as usize]));
                         if !SUSPENDED.load(std::sync::atomic::Ordering::SeqCst) {
                             use tauri::Emitter;
-                            let _ = app_for_loop.emit("ptt-cancel", true);
+                            let _ = app_for_loop.emit_to(crate::buddies::ptt_chat(&app_for_loop, false), "ptt-cancel", true);
                         }
                     }
                 }
@@ -714,15 +714,15 @@ fn emit(app: &tauri::AppHandle, effect: TalkEffect) {
     match effect {
         TalkEffect::Start => {
             log(app, "-> ptt start (listening)");
-            let _ = app.emit("ptt", true);
+            let _ = app.emit_to(crate::buddies::ptt_chat(app, true), "ptt", true);
         }
         TalkEffect::Stop => {
             log(app, "-> ptt stop (send)");
-            let _ = app.emit("ptt", false);
+            let _ = app.emit_to(crate::buddies::ptt_chat(app, false), "ptt", false);
         }
         TalkEffect::Cancel => {
             log(app, "-> ptt cancel");
-            let _ = app.emit("ptt-cancel", true);
+            let _ = app.emit_to(crate::buddies::ptt_chat(app, false), "ptt-cancel", true);
         }
         TalkEffect::None => {}
     }
@@ -737,7 +737,7 @@ fn bare_ptt(app: &tauri::AppHandle, name: &str, start: bool) {
         return;
     }
     log(app, &format!("{name} {} -> ptt {}", if start { "held" } else { "released" }, if start { "start" } else { "stop" }));
-    let _ = app.emit("ptt", start);
+    let _ = app.emit_to(crate::buddies::ptt_chat(app, start), "ptt", start);
 }
 
 /// A bare modifier was tapped: run what it is bound to.

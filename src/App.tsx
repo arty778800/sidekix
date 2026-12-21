@@ -1,5 +1,15 @@
 import { useEffect, useMemo, useRef, useState } from "react";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
+import {
+  BUDDY_ID,
+  IS_BUDDY_CHAT,
+  PROVIDER_CHOICES,
+  REQUEST_BASE,
+  buddyChatInfo,
+  expectedProvider,
+  requestBelongsHere,
+  type BuddyChatInfo,
+} from "./buddyScope";
 import { emit, listen, type UnlistenFn } from "@tauri-apps/api/event";
 import {
   analyzeWindow,
@@ -234,6 +244,10 @@ export default function App() {
   const patchDoc = (id: string, patch: Partial<DocChip>) => writeDocs(docsRef.current.map((doc) => (doc.id === id ? { ...doc, ...patch } : doc)));
   const chainRef = useRef<ChainItem[]>([]);
   const anchorRef = useRef(0);
+  // Full parity: which spawned companion this chat window belongs to (null in the main window).
+  const [buddyInfo, setBuddyInfo] = useState<BuddyChatInfo | null>(null);
+  const [buddyOverride, setBuddyOverride] = useState("");
+  const buddyAnswered = useRef(false);
   const readsRef = useRef(new Map<number, Promise<void>>());
   const titleTimers = useRef(new Map<number, number>());
   const latchApi = useRef<{
@@ -248,7 +262,7 @@ export default function App() {
   const activeTabRef = useRef("t1");
   const tabStore = useRef(new Map<string, UiMessage[]>());
   const streamTab = useRef<string | null>(null);
-  const requestIds = useRef(0);
+  const requestIds = useRef(REQUEST_BASE);
   /** v0.9.6: per request, ends the chat's wait at once when Stop is pressed. */
   const stopWaiters = useRef(new Map<number, () => void>());
   const replies = useRef(0);
@@ -764,6 +778,7 @@ export default function App() {
   function writeChain(next: ChainItem[]) {
     chainRef.current = next;
     setChainState(next);
+    // The buddy stage window owns the meld look and the physics; the chat only keeps context.
     setLatched(next.length > 0);
     document.documentElement.classList.toggle("is-latched", next.length > 0);
     void latchWatch(next.map((item) => item.hwnd)).catch(() => undefined);
@@ -1088,6 +1103,7 @@ export default function App() {
           const kind = ext === "md" || ext === "markdown" ? "markdown" : /^(txt|text|log|csv|tsv)$/.test(ext) ? "text" : "code";
           addToTray("outputs", { kind, name: doc.name, size: doc.size, path: doc.path, text: textPreview(doc.preview) }, tid);
         },
+        companionId: BUDDY_ID,
         onPreview: (preview) => {
           if (dead) return;
           const copy = [...tabMessages(tid)];
@@ -1455,6 +1471,7 @@ export default function App() {
     let unlisten: (() => void) | null = null;
     void listen<ProviderModeStatus>("provider-mode-status", (event) => {
       if (!active) return;
+      if (!requestBelongsHere(event.payload.requestId)) return;
       setProviderMode(event.payload.activeMode);
       setProviderFallbackReason(event.payload.reason);
       setProviderLabel(event.payload.providerLabel);
@@ -1491,16 +1508,17 @@ export default function App() {
         setSkin(settings.skin || DEFAULT_CHARACTER);
         setVisiFigure(settings.visiFigure); setGrokBotMod(settings.grokbotMod); setGrokBotColor(settings.grokbotColor);
         applyCompanionScale(settings.companionScale);
-        if (!settings.wizardDone && !settings.apiKey && !settings.localEnabled && !(settings.subscriptionCliEnabled && settings.providerMode === "subscription_cli")) {
+        if (!IS_BUDDY_CHAT && !settings.wizardDone && !settings.apiKey && !settings.localEnabled && !(settings.subscriptionCliEnabled && settings.providerMode === "subscription_cli")) {
           setWizard(true);
           void show("chat");
-        } else if (shouldPlayLaunchFace()) {
+        } else if (!IS_BUDDY_CHAT && shouldPlayLaunchFace()) {
           // The window fades in at about 0.8 s; start the scan once it is visible.
           window.setTimeout(() => setLaunchFace(true), 900);
         }
       })
       .catch(() => undefined);
-    void loadTabs()
+    if (IS_BUDDY_CHAT) historyReady.current = true;
+    if (!IS_BUDDY_CHAT) void loadTabs()
       .then((saved) => {
         const toUi = (turns: { role: string; content: string }[]): UiMessage[] =>
           turns.map((turn) => ({ role: turn.role as UiMessage["role"], content: turn.content }));
@@ -1677,6 +1695,7 @@ export default function App() {
     track(
       listen<{ key: number; id: number; ask: Omit<PermissionAsk, "key" | "requestId"> }>("tool-permission", (event) => {
         const { key, id, ask } = event.payload;
+        if (!requestBelongsHere(id)) return;
         setPermAsks((list) => [...list.filter((other) => other.key !== key), { ...ask, key, requestId: id, askedAt: Date.now() }]);
       }),
     );
@@ -1750,7 +1769,7 @@ export default function App() {
       context: persistable(trayOf(id).context),
       outputs: persistable(trayOf(id).outputs),
     }));
-    void saveTabs({ tabs, active: activeTabRef.current });
+    if (!IS_BUDDY_CHAT) void saveTabs({ tabs, active: activeTabRef.current });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [messages, busy, tabIds, activeTab, tabTick, trays]);
 
@@ -1772,6 +1791,10 @@ export default function App() {
   keepOpen.current = busy || listening || speaking || wizard || draft.trim().length > 0;
 
   function onMenuAction(id: string) {
+    if (id === "buddy-dismiss") {
+      void invoke("buddy_dismiss", { id: null }).catch(() => undefined);
+      return;
+    }
     if (id === "latch-add") {
       void show("orb");
       void addNextWindow();
@@ -1815,12 +1838,12 @@ export default function App() {
   const moodRef = useRef<Mood>("idle");
   useEffect(() => {
     moodRef.current = mood;
-    void emit("crew-mood", mood).catch(() => undefined);
+    if (!IS_BUDDY_CHAT) void emit("crew-mood", mood).catch(() => undefined);
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [mood]);
   useEffect(() => {
     const unlisten = listen("crew-hello", () => {
-      void emit("crew-mood", moodRef.current).catch(() => undefined);
+      if (!IS_BUDDY_CHAT) void emit("crew-mood", moodRef.current).catch(() => undefined);
     });
     return () => {
       void unlisten.then((stop) => stop()).catch(() => undefined);
@@ -1829,6 +1852,41 @@ export default function App() {
 
   // Companion-to-chat morph: the one companion rises to peek over the chat panel and rides back down on close.
   usePeekMorph(mode === "chat", mode === "chat" && wantOpen, characterById(skin));
+
+  // Full parity: a spawned companion's own skin, name and provider override.
+  useEffect(() => {
+    if (!IS_BUDDY_CHAT) return;
+    const refresh = () =>
+      buddyChatInfo()
+        .then((next) => {
+          setBuddyInfo(next);
+          setBuddyOverride(next.providerOverride ?? "");
+          setSkin(next.skin || DEFAULT_CHARACTER);
+          if (!buddyAnswered.current) {
+            const want = expectedProvider(next, next.providerOverride ?? "");
+            setProviderMode(want.mode);
+            setProviderLabel(want.label);
+            setProviderFlavor(want.flavor);
+            setProviderFallbackReason(undefined);
+          }
+        })
+        .catch(() => undefined);
+    void refresh();
+    const stops = [
+      listen("buddy-skin", () => void refresh()),
+      listen("buddy-open-chat", () => {
+        void shotRef.current.show("chat");
+        window.setTimeout(() => document.getElementById("composer")?.focus(), 400);
+      }),
+      listen("crew-settings", () => void refresh()),
+      listen<Record<string, string>>("companion-providers-changed", () => void refresh()),
+      listen<ProviderModeStatus>("provider-mode-status", (event) => {
+        if (requestBelongsHere(event.payload.requestId)) buddyAnswered.current = true;
+      }),
+    ];
+    window.setTimeout(() => document.getElementById("composer")?.focus(), 150);
+    return () => stops.forEach((s) => void s.then((stop) => stop()).catch(() => undefined));
+  }, []);
 
   // v0.8.18: the panel's border follows what Sidekix is doing.
   const borderState: "idle" | "listening" | "thinking" | "speaking" = listening
@@ -1886,7 +1944,14 @@ export default function App() {
         <RadialMenu
           onAction={onMenuAction}
           onPreview={preview}
-          extra={chain.length ? [{ id: "latch-add", label: "+ Add window" }, { id: "latch-detach", label: "Unstick" }] : undefined}
+          extra={
+            chain.length || IS_BUDDY_CHAT
+              ? [
+                  ...(chain.length ? [{ id: "latch-add", label: "+ Add window" }, { id: "latch-detach", label: "Unstick" }] : []),
+                  ...(IS_BUDDY_CHAT ? [{ id: "buddy-dismiss", label: "Dismiss" }] : []),
+                ]
+              : undefined
+          }
         />
       )}
       {mode === "chat" && (
@@ -1904,6 +1969,29 @@ export default function App() {
           providerFallbackReason={providerFallbackReason}
           providerLabel={providerLabel}
           providerFlavor={providerFlavor}
+          title={IS_BUDDY_CHAT ? characterById(buddyInfo?.skin || skin).name : undefined}
+          headerExtra={
+            IS_BUDDY_CHAT ? (
+              <select
+                className="crew-provider-select buddy-chat-provider"
+                aria-label="Provider for this companion"
+                title="Which provider answers this companion"
+                value={buddyOverride}
+                onChange={(event) => {
+                  const value = event.target.value;
+                  setBuddyOverride(value);
+                  buddyAnswered.current = false;
+                  if (BUDDY_ID) void invoke("buddy_set_provider_override", { id: BUDDY_ID, provider: value || null }).catch(() => undefined);
+                }}
+              >
+                {PROVIDER_CHOICES.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
+            ) : undefined
+          }
           tabs={tabIds.map((id) => ({ id, title: tabTitle(id) }))}
           activeTab={activeTab}
           settingsOpen={settingsOpen}

@@ -790,10 +790,34 @@ struct Anchor {
     page: Option<PageLayout>,
 }
 
-static ANCHOR: Mutex<Anchor> = Mutex::new(Anchor { foot: None, page: None });
+/// One anchor per companion window ("main" and each spawned "buddy-N"), so every companion
+/// opens and closes its own chat around its own foot.
+static ANCHOR: Mutex<Option<std::collections::HashMap<String, Anchor>>> = Mutex::new(None);
 
-pub fn last_page_layout() -> Option<PageLayout> {
-    ANCHOR.lock().expect("layout").page
+fn anchor_get(label: &str) -> Anchor {
+    ANCHOR
+        .lock()
+        .expect("layout")
+        .as_ref()
+        .and_then(|m| m.get(label).map(|a| Anchor { foot: a.foot, page: a.page.clone() }))
+        .unwrap_or_default()
+}
+
+fn anchor_update(label: &str, f: impl FnOnce(&mut Anchor)) {
+    let mut guard = ANCHOR.lock().expect("layout");
+    let map = guard.get_or_insert_with(Default::default);
+    f(map.entry(label.to_string()).or_default());
+}
+
+/// A spawned companion went away: forget its anchor.
+pub fn forget_anchor(label: &str) {
+    if let Some(map) = ANCHOR.lock().expect("layout").as_mut() {
+        map.remove(label);
+    }
+}
+
+pub fn last_page_layout(label: &str) -> Option<PageLayout> {
+    anchor_get(label).page
 }
 
 fn kind_of(mode: WindowMode) -> crate::arrange::Kind {
@@ -837,7 +861,7 @@ fn compute(window: &WebviewWindow, mode: WindowMode, foot: (f64, f64)) -> Option
     Some((l, dpi))
 }
 
-fn store_page(mode: WindowMode, l: &crate::arrange::Layout, foot: (f64, f64)) -> PageLayout {
+fn store_page(label: &str, mode: WindowMode, l: &crate::arrange::Layout, foot: (f64, f64)) -> PageLayout {
     let panel = l.panel.unwrap_or(crate::arrange::Rect { x: 0.0, y: 0.0, w: 0.0, h: 0.0 });
     let page = PageLayout {
         mode: mode.name(),
@@ -849,11 +873,11 @@ fn store_page(mode: WindowMode, l: &crate::arrange::Layout, foot: (f64, f64)) ->
         panel_w: panel.w,
         panel_h: panel.h,
     };
-    let mut a = ANCHOR.lock().expect("layout");
-    a.page = Some(page);
-    a.foot = Some(foot);
+    anchor_update(label, |a| {
+        a.page = Some(page.clone());
+        a.foot = Some(foot);
+    });
     if l.panel.is_some() {
-        drop(a);
         set_panel_size(panel.w, panel.h);
     }
     page
@@ -876,14 +900,14 @@ pub fn place_arranged(app: &tauri::AppHandle, window: &WebviewWindow, mode: Wind
         l.window.w.round() as i32,
         l.window.h.round() as i32,
     )?;
-    let page = store_page(mode, &l, foot);
-    let _ = app.emit("orb-layout", page);
+    let page = store_page(window.label(), mode, &l, foot);
+    let _ = app.emit_to(window.label(), "orb-layout", page.clone());
     Ok(page)
 }
 
 /// The anchor foot: remembered, or read from the window for `mode`.
 pub fn anchor_foot(window: &WebviewWindow, mode: WindowMode) -> Option<(f64, f64)> {
-    if let Some(foot) = ANCHOR.lock().expect("layout").foot {
+    if let Some(foot) = anchor_get(window.label()).foot {
         return Some(foot);
     }
     read_foot(window, mode)
@@ -894,7 +918,7 @@ pub fn read_foot(window: &WebviewWindow, mode: WindowMode) -> Option<(f64, f64)>
     let pos = window.outer_position().ok()?;
     let size = window.outer_size().ok()?;
     let dpi = window.scale_factor().ok()?;
-    let page = last_page_layout().filter(|p| p.mode == mode.name());
+    let page = last_page_layout(window.label()).filter(|p| p.mode == mode.name());
     let z = zoom();
     let foot_y = match page {
         Some(p) => p.foot_y,
@@ -910,7 +934,7 @@ pub fn read_foot(window: &WebviewWindow, mode: WindowMode) -> Option<(f64, f64)>
 /// The window was moved (drag, physics): remember the new foot.
 pub fn note_moved(window: &WebviewWindow, mode: WindowMode) {
     if let Some(foot) = read_foot(window, mode) {
-        ANCHOR.lock().expect("layout").foot = Some(foot);
+        anchor_update(window.label(), |a| a.foot = Some(foot));
     }
 }
 

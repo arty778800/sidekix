@@ -1045,6 +1045,7 @@ pub fn raise_window(hwnd: isize) {
 
 // ---- Drag detection for stacking (polled only while melded) ----
 
+#[derive(Clone, Copy)]
 pub enum MoveEvent {
     Moving(isize),
     Ended(isize),

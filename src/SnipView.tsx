@@ -2,7 +2,8 @@
 // back to the orb. Escape cancels.
 
 import { useEffect, useRef, useState } from "react";
-import { emit } from "@tauri-apps/api/event";
+import { emitTo } from "@tauri-apps/api/event";
+import { invoke } from "@tauri-apps/api/core";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { endSnip, errorText, takeSnipImage } from "./api";
 
@@ -27,7 +28,10 @@ export function SnipView() {
   }, []);
 
   async function close(dataUrl?: string) {
-    if (dataUrl) await emit("snip-done", { dataUrl });
+    if (dataUrl) {
+      const target = await invoke<string>("snip_target").catch(() => "main");
+      await emitTo(target, "snip-done", { dataUrl });
+    }
     await endSnip();
     await getCurrentWindow().close();
   }

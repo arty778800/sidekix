@@ -98,7 +98,7 @@ export function DesktopCrew({ selected }: { selected: string }) {
                 title="Open this companion's chat"
                 onClick={() => {
                   setError("");
-                  void invoke("buddy_open_chat", { id: buddy.id }).catch((err: unknown) => setError(String(err)));
+                  void invoke("buddy_request_chat", { id: buddy.id }).catch((err: unknown) => setError(String(err)));
                 }}
               >
                 {characterById(buddy.skin).name}

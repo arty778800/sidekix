@@ -5398,3 +5398,24 @@ html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
 .crew-chip-name:hover {
   text-decoration: underline;
 }
+
+/* Full parity: a spawned companion's chat window (buddychat-N) renders the main Sidekix
+   ChatPopover; the panel fills its own window instead of sitting beside the orb. */
+html.buddy-chat-host,
+html.buddy-chat-host body,
+html.buddy-chat-host #root {
+  background: transparent;
+}
+html.buddy-chat-host .orb-panel[data-laid="1"] {
+  left: 6px !important;
+  top: 6px !important;
+  width: calc(100vw - 12px) !important;
+  height: calc(100vh - 12px) !important;
+}
+html.buddy-chat-host .panel-resize {
+  display: none !important;
+}
+.app.buddy-chat-app .orb-anchor {
+  left: 0;
+  top: 0;
+}

@@ -49,14 +49,11 @@ const STACK_STEP: f64 = 30.0;
 const STACK_OVERLAP: f64 = 0.35;
 
 /// Windows stacked behind the anchor, oldest first.
-static STACK: Mutex<Vec<isize>> = Mutex::new(Vec::new());
 /// The window the user is moving right now (0: none) and whether it is over the stack.
 static MOVING: AtomicIsize = AtomicIsize::new(0);
-static HOVER: AtomicBool = AtomicBool::new(false);
 static GULPS: AtomicU64 = AtomicU64::new(0);
 static APP: OnceLock<AppHandle> = OnceLock::new();
 /// The anchor's outer rect when the stack was last laid out.
-static LAST_ANCHOR: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
 /// v0.9.5: window melding on or off (Settings). Off: dropping a companion next to a window does nothing.
 pub static MELD_ON: AtomicBool = AtomicBool::new(true);
 
@@ -103,20 +100,10 @@ struct Latch {
     preview: Option<overlay::Rect>,
 }
 
-static STATE: Mutex<Latch> = Mutex::new(Latch {
-    anchor: 0,
-    side: Side::Right,
-    frac: 0.5,
-    hold: false,
-    watch: Vec::new(),
-    preview: None,
-});
 static STARTED: AtomicBool = AtomicBool::new(false);
 /// The meld overlay's HWND (0: not created yet), and a counter so a late hide never hides a
 /// newer meld.
-static MELD_HWND: AtomicIsize = AtomicIsize::new(0);
 static MELD_SEQ: AtomicU64 = AtomicU64::new(0);
-static MELD: Mutex<Option<MeldState>> = Mutex::new(None);
 
 /// What the meld overlay draws.
 #[derive(Clone, Serialize)]
@@ -135,6 +122,206 @@ pub struct MeldState {
     hover: bool,
     /// v0.9.3: bumps each time a window joins the stack (the rim gulps).
     gulp: u64,
+}
+
+// ---------------------------------------------------------------------------
+// Full parity: every companion ("main" and each spawned "buddy-N") melds independently.
+// The meld state that used to be one global slot is kept per owner window label. The
+// existing code keeps using STATE / STACK / MELD / ...; those names now resolve to the
+// current owner (thread-local), so main's behaviour is unchanged and each buddy gets its
+// own latch, stack, overlay ("meld" for main, "meld-buddy-N" for a buddy) and events.
+// ---------------------------------------------------------------------------
+
+struct OwnerMeld {
+    latch: Latch,
+    stack: Vec<isize>,
+    meld: Option<MeldState>,
+    ov_shown: bool,
+    last_anchor: Option<(i32, i32, i32, i32)>,
+    last_rect: Option<(i32, i32, i32, i32)>,
+    meld_hwnd: isize,
+    hover: bool,
+}
+
+impl OwnerMeld {
+    fn new() -> Self {
+        OwnerMeld {
+            latch: Latch { anchor: 0, side: Side::Right, frac: 0.5, hold: false, watch: Vec::new(), preview: None },
+            stack: Vec::new(),
+            meld: None,
+            ov_shown: false,
+            last_anchor: None,
+            last_rect: None,
+            meld_hwnd: 0,
+            hover: false,
+        }
+    }
+}
+
+static OWNERS: Mutex<std::collections::BTreeMap<String, OwnerMeld>> = Mutex::new(std::collections::BTreeMap::new());
+
+std::thread_local! {
+    static CURRENT_OWNER: std::cell::RefCell<String> = std::cell::RefCell::new(String::from("main"));
+}
+
+fn cur() -> String {
+    CURRENT_OWNER.with(|o| o.borrow().clone())
+}
+
+fn set_cur(owner: &str) {
+    CURRENT_OWNER.with(|o| *o.borrow_mut() = owner.to_string());
+}
+
+/// Run `f` as `owner`, then restore the previous owner.
+fn with_owner<R>(owner: &str, f: impl FnOnce() -> R) -> R {
+    let prev = cur();
+    set_cur(owner);
+    let out = f();
+    set_cur(&prev);
+    out
+}
+
+/// The companion that owns a calling window: a buddy or its chat map to the buddy, else main.
+fn owner_of_window(label: &str) -> String {
+    if crate::buddies::is_buddy(label) {
+        label.to_string()
+    } else if crate::buddies::is_buddy_chat(label) {
+        format!("buddy-{}", label.trim_start_matches(crate::buddies::CHAT_PREFIX))
+    } else {
+        "main".to_string()
+    }
+}
+
+/// The meld overlay window label for an owner.
+fn overlay_label(owner: &str) -> String {
+    if owner == "main" {
+        "meld".to_string()
+    } else {
+        format!("meld-{owner}")
+    }
+}
+
+/// Where an owner's latch events go: the companion window itself.
+fn emit_owner<S: Serialize + Clone>(app: &AppHandle, event: &str, payload: S) {
+    let owner = cur();
+    let _ = app.emit_to(owner.as_str(), event, payload);
+}
+
+fn owner_labels() -> Vec<String> {
+    let mut labels: Vec<String> = OWNERS.lock().map(|m| m.keys().cloned().collect()).unwrap_or_default();
+    if !labels.iter().any(|l| l == "main") {
+        labels.insert(0, "main".to_string());
+    }
+    labels
+}
+
+/// Is `hwnd` the anchor or in the stack of a different companion?
+fn claimed_by_other(owner: &str, hwnd: isize) -> bool {
+    OWNERS
+        .lock()
+        .map(|m| {
+            m.iter().any(|(k, o)| k != owner && (o.latch.anchor == hwnd || o.stack.contains(&hwnd)))
+        })
+        .unwrap_or(false)
+}
+
+fn with_slot<R>(f: impl FnOnce(&mut OwnerMeld) -> R) -> Option<R> {
+    let key = cur();
+    let mut map = OWNERS.lock().ok()?;
+    Some(f(map.entry(key).or_insert_with(OwnerMeld::new)))
+}
+
+macro_rules! field_cell {
+    ($cell:ident, $guard:ident, $field:ident, $ty:ty) => {
+        struct $cell;
+        struct $guard<'a> {
+            map: std::sync::MutexGuard<'a, std::collections::BTreeMap<String, OwnerMeld>>,
+            key: String,
+        }
+        impl std::ops::Deref for $guard<'_> {
+            type Target = $ty;
+            fn deref(&self) -> &$ty {
+                &self.map.get(&self.key).expect("owner slot").$field
+            }
+        }
+        impl std::ops::DerefMut for $guard<'_> {
+            fn deref_mut(&mut self) -> &mut $ty {
+                &mut self.map.get_mut(&self.key).expect("owner slot").$field
+            }
+        }
+        impl $cell {
+            fn lock(&self) -> Result<$guard<'static>, ()> {
+                let key = cur();
+                let mut map = OWNERS.lock().map_err(|_| ())?;
+                map.entry(key.clone()).or_insert_with(OwnerMeld::new);
+                // The guard holds the map lock; the key selects this owner's field.
+                let guard = $guard { map, key };
+                let guard: $guard<'static> = unsafe { std::mem::transmute(guard) };
+                Ok(guard)
+            }
+        }
+    };
+}
+
+field_cell!(LatchCell, LatchGuard, latch, Latch);
+field_cell!(StackCell, StackGuard, stack, Vec<isize>);
+field_cell!(MeldCell, MeldGuard, meld, Option<MeldState>);
+field_cell!(LastAnchorCell, LastAnchorGuard, last_anchor, Option<(i32, i32, i32, i32)>);
+field_cell!(LastRectCell, LastRectGuard, last_rect, Option<(i32, i32, i32, i32)>);
+
+static STATE: LatchCell = LatchCell;
+static STACK: StackCell = StackCell;
+static MELD: MeldCell = MeldCell;
+static LAST_ANCHOR: LastAnchorCell = LastAnchorCell;
+static LAST_MELD_RECT: LastRectCell = LastRectCell;
+
+macro_rules! flag_cell {
+    ($cell:ident, $field:ident, $ty:ty) => {
+        struct $cell;
+        impl $cell {
+            fn load(&self, _o: Ordering) -> $ty {
+                with_slot(|s| s.$field).unwrap_or_default()
+            }
+            fn store(&self, v: $ty, _o: Ordering) {
+                with_slot(|s| s.$field = v);
+            }
+            fn swap(&self, v: $ty, _o: Ordering) -> $ty {
+                with_slot(|s| std::mem::replace(&mut s.$field, v)).unwrap_or_default()
+            }
+        }
+    };
+}
+flag_cell!(ShownCell, ov_shown, bool);
+flag_cell!(HoverCell, hover, bool);
+flag_cell!(HwndCell, meld_hwnd, isize);
+static OV_SHOWN: ShownCell = ShownCell;
+static HOVER: HoverCell = HoverCell;
+static MELD_HWND: HwndCell = HwndCell;
+
+/// A spawned companion went away: un-meld it and close its meld overlay.
+pub fn forget_owner(app: &AppHandle, owner: &str) {
+    if owner == "main" {
+        return;
+    }
+    with_owner(owner, || {
+        if let Ok(mut st) = STATE.lock() {
+            st.anchor = 0;
+            st.hold = false;
+            st.watch.clear();
+        }
+        if let Ok(mut stack) = STACK.lock() {
+            stack.clear();
+        }
+        if let Ok(mut meld) = MELD.lock() {
+            *meld = None;
+        }
+    });
+    if let Some(overlay) = app.get_webview_window(&overlay_label(owner)) {
+        let _ = overlay.destroy();
+    }
+    if let Ok(mut map) = OWNERS.lock() {
+        map.remove(owner);
+    }
 }
 
 /// Where the head is drawn inside the companion window, CSS px.
@@ -158,7 +345,7 @@ fn set_meld_phase(app: &AppHandle, phase: &'static str, delay: u32) {
         state.seq = MELD_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
         state.clone()
     };
-    let _ = app.emit_to("meld", "meld-state", state);
+    let _ = app.emit_to(overlay_label(&cur()).as_str(), "meld-state", state);
 }
 
 /// Change the meld state without restarting the flow-in delay, and tell the overlay.
@@ -171,16 +358,24 @@ fn update_meld(app: &AppHandle, change: impl FnOnce(&mut MeldState)) {
         state.seq = MELD_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
         state.clone()
     };
-    let _ = app.emit_to("meld", "meld-state", state);
+    let _ = app.emit_to(overlay_label(&cur()).as_str(), "meld-state", state);
 }
 
 /// The meld overlay page asks for the state once it has loaded.
 #[tauri::command]
-pub fn meld_current() -> Option<MeldState> {
+pub fn meld_current(window: WebviewWindow) -> Option<MeldState> {
+    let label = window.label().to_string();
+    let owner = if label == "meld" { "main".to_string() } else { label.strip_prefix("meld-").unwrap_or("main").to_string() };
+    set_cur(&owner);
     MELD.lock().ok().and_then(|guard| guard.clone())
 }
 
 /// Whether the companion is stuck to (melded with) a window.
+/// Whether a given companion ("main" or "buddy-N") is melded to a window.
+pub fn is_latched_owner(owner: &str) -> bool {
+    with_owner(owner, is_latched)
+}
+
 pub fn is_latched() -> bool {
     STATE.lock().map(|st| st.anchor != 0).unwrap_or(false)
 }
@@ -204,10 +399,10 @@ pub fn meld_work_area() -> Vec<isize> {
 }
 
 fn ensure_meld(app: &AppHandle) -> Result<(), String> {
-    if app.get_webview_window("meld").is_some() {
+    if app.get_webview_window(&overlay_label(&cur())).is_some() {
         return Ok(());
     }
-    let window = WebviewWindowBuilder::new(app, "meld", WebviewUrl::default())
+    let window = WebviewWindowBuilder::new(app, &overlay_label(&cur()), WebviewUrl::default())
         .title("Sidekix meld")
         .decorations(false)
         .transparent(true)
@@ -236,14 +431,13 @@ fn ensure_meld(app: &AppHandle) -> Result<(), String> {
 
 /// Lay the overlay exactly over the anchor's frame, just above it in the z-order (not topmost,
 /// so windows in front of the anchor stay in front of the goo too). Hidden while minimized.
-static OV_SHOWN: AtomicBool = AtomicBool::new(false);
 
 /// Show or hide the overlay through Tauri (so WebView2 knows it is visible), only on change.
 fn overlay_visible(app: &AppHandle, show: bool) {
     if OV_SHOWN.swap(show, Ordering::SeqCst) == show {
         return;
     }
-    if let Some(window) = app.get_webview_window("meld") {
+    if let Some(window) = app.get_webview_window(&overlay_label(&cur())) {
         if show {
             let _ = window.show();
             let _ = window.set_ignore_cursor_events(true);
@@ -321,7 +515,7 @@ fn follow_overlay(app: &AppHandle, anchor: isize) {
         return;
     }
     let Some((l, t, r, b)) = stack_bounds(anchor) else { return };
-    if let Some(window) = app.get_webview_window("meld") {
+    if let Some(window) = app.get_webview_window(&overlay_label(&cur())) {
         let now = window.outer_position().ok().zip(window.outer_size().ok());
         let same = now.map(|(p, s)| (p.x, p.y, s.width as i32, s.height as i32) == (l, t, r - l, b - t)).unwrap_or(false);
         if !same {
@@ -345,7 +539,6 @@ fn follow_overlay(app: &AppHandle, anchor: isize) {
 
 #[cfg(target_os = "macos")]
 fn follow_overlay(app: &AppHandle, anchor: isize) {
-    static LAST_MELD_RECT: Mutex<Option<(i32, i32, i32, i32)>> = Mutex::new(None);
     if !winctx::alive(anchor) {
         overlay_visible(app, false);
         return;
@@ -356,7 +549,7 @@ fn follow_overlay(app: &AppHandle, anchor: isize) {
         return;
     }
     let Some((l, t, r, b)) = stack_bounds(anchor) else { return };
-    if let Some(window) = app.get_webview_window("meld") {
+    if let Some(window) = app.get_webview_window(&overlay_label(&cur())) {
         let changed = LAST_MELD_RECT
             .lock()
             .map(|mut last| {
@@ -484,7 +677,12 @@ fn find(window: &WebviewWindow) -> Option<(isize, overlay::Rect, Side, f64)> {
     let (cx, cy, s) = companion_center(window)?;
     let reach = (REACH * s) as i32;
     let pad = (24.0 * s) as i32;
+    let owner = cur();
     for (hwnd, rect) in winctx::app_windows() {
+        // Another companion is already melded to this window: leave it alone.
+        if claimed_by_other(&owner, hwnd) {
+            continue;
+        }
         let (l, t, r, b) = rect;
         if cy < t - pad || cy > b + pad {
             continue;
@@ -506,8 +704,9 @@ fn find(window: &WebviewWindow) -> Option<(isize, overlay::Rect, Side, f64)> {
 /// Which window a drop here would latch onto. With preview, outline it (drag hover).
 #[tauri::command]
 pub fn latch_probe(window: WebviewWindow, preview: bool) -> Option<Probe> {
+    set_cur(&owner_of_window(window.label()));
     if !meld_allowed() {
-        latch_preview_off();
+        preview_off();
         return None;
     }
     let hit = find(&window);
@@ -534,7 +733,12 @@ pub fn latch_probe(window: WebviewWindow, preview: bool) -> Option<Probe> {
 
 /// Drop the hover outline.
 #[tauri::command]
-pub fn latch_preview_off() {
+pub fn latch_preview_off(window: WebviewWindow) {
+    set_cur(&owner_of_window(window.label()));
+    preview_off();
+}
+
+fn preview_off() {
     if let Ok(mut st) = STATE.lock() {
         if st.preview.take().is_some() {
             overlay::outline_hide();
@@ -551,7 +755,13 @@ pub async fn latch_attach(
     side: Side,
     frac: f64,
     palette: Option<serde_json::Value>,
+    window: WebviewWindow,
 ) -> Result<HeadPoint, String> {
+    let owner = owner_of_window(window.label());
+    set_cur(&owner);
+    if claimed_by_other(&owner, hwnd) {
+        return Err("Another companion is already melded to that window.".into());
+    }
     if !meld_allowed() {
         return Err("Window melding is turned off or not supported on this system.".into());
     }
@@ -559,7 +769,7 @@ pub async fn latch_attach(
         return Err("That window is gone.".into());
     }
     {
-        let mut st = STATE.lock().map_err(|e| e.to_string())?;
+        let mut st = STATE.lock().map_err(|_| "Meld state is unavailable.".to_string())?;
         if st.anchor != hwnd {
             if let Ok(mut stack) = STACK.lock() {
                 stack.clear();
@@ -592,7 +802,8 @@ pub async fn latch_attach(
 
 /// Let go of every window.
 #[tauri::command]
-pub fn latch_detach(app: AppHandle) {
+pub fn latch_detach(app: AppHandle, window: WebviewWindow) {
+    set_cur(&owner_of_window(window.label()));
     set_meld_phase(&app, "out", 0);
     hide_overlay_later(&app);
     if let Ok(mut st) = STATE.lock() {
@@ -610,7 +821,8 @@ pub fn latch_detach(app: AppHandle) {
 
 /// While the user drags the companion, stop following.
 #[tauri::command]
-pub fn latch_hold(app: AppHandle, hold: bool) {
+pub fn latch_hold(app: AppHandle, window: WebviewWindow, hold: bool) {
+    set_cur(&owner_of_window(window.label()));
     let was = STATE.lock().map(|mut st| std::mem::replace(&mut st.hold, hold)).unwrap_or(false);
     if hold && !was {
         // Pulled out: the goo flows back into the companion.
@@ -620,7 +832,8 @@ pub fn latch_hold(app: AppHandle, hold: bool) {
 
 /// The windows in the chain, so closes and title changes get reported.
 #[tauri::command]
-pub fn latch_watch(app: AppHandle, hwnds: Vec<isize>) {
+pub fn latch_watch(app: AppHandle, window: WebviewWindow, hwnds: Vec<isize>) {
+    set_cur(&owner_of_window(window.label()));
     if let Ok(mut st) = STATE.lock() {
         let old = std::mem::take(&mut st.watch);
         st.watch = hwnds
@@ -729,6 +942,11 @@ fn stack_bounds(anchor: isize) -> Option<(i32, i32, i32, i32)> {
     Some((l, t, r, b))
 }
 
+fn in_orb_mode_for(app: &AppHandle, owner: &str) -> bool {
+    crate::buddies::window_mode(app, owner) == crate::layout::WindowMode::Orb
+}
+
+#[allow(dead_code)]
 fn in_orb_mode(app: &AppHandle) -> bool {
     app.state::<crate::AppState>()
         .inner
@@ -743,10 +961,12 @@ fn place(app: &AppHandle) {
         Ok(st) => (st.anchor, st.side, st.frac, st.hold),
         Err(_) => return,
     };
-    if anchor == 0 || hold || !in_orb_mode(app) || !winctx::alive(anchor) {
+    let owner = cur();
+    // A companion only follows while collapsed (its chat and menu own the window when open).
+    if anchor == 0 || hold || !in_orb_mode_for(app, &owner) || !winctx::alive(anchor) {
         return;
     }
-    let Some(window) = app.get_webview_window("main") else { return };
+    let Some(window) = app.get_webview_window(&owner) else { return };
     let Some((l, t, r, b)) = winctx::frame_rect(anchor) else { return };
     let (Ok(s), Ok(now)) = (window.scale_factor(), window.outer_position()) else { return };
     let (lf, rf) = (l as f64, r as f64);
@@ -775,19 +995,41 @@ fn ensure_thread(app: &AppHandle) {
     thread::spawn(move || {
         let mut tick: u32 = 0;
         loop {
+            let owners = owner_labels();
+            let any_active = owners.iter().any(|o| {
+                with_owner(o, || STATE.lock().map(|st| st.anchor != 0 || !st.watch.is_empty()).unwrap_or(false))
+            });
+            if !any_active {
+                thread::sleep(Duration::from_millis(250));
+                continue;
+            }
+            tick = tick.wrapping_add(1);
+            // Window stacking moves are polled once per loop, then offered to every melded companion.
+            #[cfg(target_os = "macos")]
+            let mac_events = macstack::poll(tick);
+            #[cfg(target_os = "linux")]
+            let _ = tick;
+            for owner in owners {
+                with_owner(&owner, || owner_tick(&app, tick));
+                #[cfg(target_os = "macos")]
+                with_owner(&owner, || macstack::handle(&mac_events));
+            }
+            thread::sleep(Duration::from_millis(16));
+        }
+    });
+}
+
+/// One follow step for the current owner.
+fn owner_tick(app: &AppHandle, tick: u32) {
             let (anchor, watch) = match STATE.lock() {
                 Ok(st) => (st.anchor, st.watch.clone()),
                 Err(_) => return,
             };
             if anchor == 0 && watch.is_empty() {
-                thread::sleep(Duration::from_millis(250));
-                continue;
+                return;
             }
-            tick = tick.wrapping_add(1);
             #[cfg(target_os = "linux")]
             xstack::tick(anchor, tick);
-            #[cfg(target_os = "macos")]
-            macstack::tick(anchor, tick);
             if anchor != 0 && !MELD_ON.load(Ordering::SeqCst) {
                 // Turned off in Settings: let go.
                 if let Ok(mut st) = STATE.lock() {
@@ -799,8 +1041,8 @@ fn ensure_thread(app: &AppHandle) {
                 }
                 set_meld_phase(&app, "out", 0);
                 hide_overlay_later(&app);
-                let _ = app.emit("latch-lost", anchor);
-                continue;
+                let _ = emit_owner(app, "latch-lost", anchor);
+                return;
             }
             if anchor != 0 && !winctx::exists(anchor) {
                 if let Ok(mut st) = STATE.lock() {
@@ -811,8 +1053,8 @@ fn ensure_thread(app: &AppHandle) {
                 }
                 set_meld_phase(&app, "out", 0);
                 hide_overlay_later(&app);
-                let _ = app.emit("latch-lost", anchor);
-                continue;
+                let _ = emit_owner(app, "latch-lost", anchor);
+                return;
             }
             place(&app);
             if anchor != 0 {
@@ -836,8 +1078,8 @@ fn ensure_thread(app: &AppHandle) {
                         if let Ok(mut stack) = STACK.lock() {
                             stack.retain(|h| *h != hwnd);
                         }
-                        let _ = app.emit("latch-gone", hwnd);
-                        continue;
+                        let _ = emit_owner(app, "latch-gone", hwnd);
+                        return;
                     }
                     let now = winctx::title(hwnd);
                     if now != title && !now.is_empty() {
@@ -846,13 +1088,10 @@ fn ensure_thread(app: &AppHandle) {
                                 entry.1 = now.clone();
                             }
                         }
-                        let _ = app.emit("latch-title", TitleChange { hwnd, title: now });
+                        let _ = emit_owner(app, "latch-title", TitleChange { hwnd, title: now });
                     }
                 }
             }
-            thread::sleep(Duration::from_millis(16));
-        }
-    });
 }
 
 /// v0.9.3: drag a window onto the melded window to stack it into the chain.
@@ -987,6 +1226,9 @@ mod stacking {
     fn dropped(anchor: isize, raw: isize) {
         let Some(app) = APP.get() else { return };
         let stacked = STACK.lock().map(|s| s.contains(&raw)).unwrap_or(false);
+        if claimed_by_other(&cur(), raw) {
+            return;
+        }
         if over_stack(anchor, raw) {
             if !stacked {
                 if let Ok(mut stack) = STACK.lock() {
@@ -994,7 +1236,7 @@ mod stacking {
                 }
                 // Into the chain (the page reads it and counts it), and a gulp on the rim.
                 let (title, process) = winctx::describe(raw);
-                let _ = app.emit("latch-stack-add", Target { hwnd: raw, title, process });
+                let _ = emit_owner(app, "latch-stack-add", Target { hwnd: raw, title, process });
                 let gulp = GULPS.fetch_add(1, Ordering::SeqCst) + 1;
                 update_meld(app, |m| m.gulp = gulp);
             }
@@ -1007,7 +1249,7 @@ mod stacking {
             if let Ok(mut stack) = STACK.lock() {
                 stack.retain(|h| *h != raw);
             }
-            let _ = app.emit("latch-stack-remove", raw);
+            let _ = emit_owner(app, "latch-stack-remove", raw);
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(60));
                 keep_stacked(anchor, true);
@@ -1140,13 +1382,16 @@ mod xstack {
     fn dropped(anchor: isize, raw: isize) {
         let Some(app) = APP.get() else { return };
         let stacked = STACK.lock().map(|s| s.contains(&raw)).unwrap_or(false);
+        if claimed_by_other(&cur(), raw) {
+            return;
+        }
         if over_stack(anchor, raw) {
             if !stacked {
                 if let Ok(mut stack) = STACK.lock() {
                     stack.push(raw);
                 }
                 let (title, process) = winctx::describe(raw);
-                let _ = app.emit("latch-stack-add", Target { hwnd: raw, title, process });
+                let _ = emit_owner(app, "latch-stack-add", Target { hwnd: raw, title, process });
                 let gulp = GULPS.fetch_add(1, Ordering::SeqCst) + 1;
                 update_meld(app, |m| m.gulp = gulp);
             }
@@ -1158,7 +1403,7 @@ mod xstack {
             if let Ok(mut stack) = STACK.lock() {
                 stack.retain(|h| *h != raw);
             }
-            let _ = app.emit("latch-stack-remove", raw);
+            let _ = emit_owner(app, "latch-stack-remove", raw);
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(60));
                 keep_stacked(anchor, true);
@@ -1286,13 +1531,16 @@ mod macstack {
     fn dropped(anchor: isize, raw: isize) {
         let Some(app) = APP.get() else { return };
         let stacked = STACK.lock().map(|s| s.contains(&raw)).unwrap_or(false);
+        if claimed_by_other(&cur(), raw) {
+            return;
+        }
         if over_stack(anchor, raw) {
             if !stacked {
                 if let Ok(mut stack) = STACK.lock() {
                     stack.push(raw);
                 }
                 let (title, process) = winctx::describe(raw);
-                let _ = app.emit("latch-stack-add", Target { hwnd: raw, title, process });
+                let _ = emit_owner(app, "latch-stack-add", Target { hwnd: raw, title, process });
                 let gulp = GULPS.fetch_add(1, Ordering::SeqCst) + 1;
                 update_meld(app, |m| m.gulp = gulp);
             }
@@ -1304,7 +1552,7 @@ mod macstack {
             if let Ok(mut stack) = STACK.lock() {
                 stack.retain(|h| *h != raw);
             }
-            let _ = app.emit("latch-stack-remove", raw);
+            let _ = emit_owner(app, "latch-stack-remove", raw);
             thread::spawn(move || {
                 thread::sleep(Duration::from_millis(60));
                 keep_stacked(anchor, true);
@@ -1360,12 +1608,19 @@ mod macstack {
         }
     }
 
-    pub fn tick(anchor: isize, n: u32) {
+    /// Poll once per loop (the watcher is global), while any companion is melded.
+    pub fn poll(n: u32) -> Vec<macos_win::MoveEvent> {
         if n % 3 != 0 {
-            return;
+            return Vec::new();
         }
-        let a = if anchor != 0 { anchor_now() } else { 0 };
-        for event in macos_win::poll_moves(a) {
+        let any = owner_labels().iter().any(|o| with_owner(o, anchor_now) != 0);
+        macos_win::poll_moves(if any { 1 } else { 0 })
+    }
+
+    /// Offer the polled moves to the current owner.
+    pub fn handle(events: &[macos_win::MoveEvent]) {
+        let a = anchor_now();
+        for event in events.iter().cloned() {
             match event {
                 macos_win::MoveEvent::Moving(raw) => {
                     if a != 0 {
@@ -1380,5 +1635,62 @@ mod macstack {
                 }
             }
         }
+    }
+}
+
+#[cfg(test)]
+mod owner_tests {
+    use super::*;
+
+    fn set_anchor(owner: &str, anchor: isize) {
+        with_owner(owner, || {
+            STATE.lock().unwrap().anchor = anchor;
+            STACK.lock().unwrap().push(anchor + 1);
+        });
+    }
+
+    #[test]
+    fn meld_state_is_isolated_per_companion() {
+        set_anchor("main", 10);
+        set_anchor("buddy-91", 20);
+        set_anchor("buddy-92", 30);
+        with_owner("main", || assert_eq!(STATE.lock().unwrap().anchor, 10));
+        with_owner("buddy-91", || assert_eq!(STATE.lock().unwrap().anchor, 20));
+        with_owner("buddy-92", || assert_eq!(STACK.lock().unwrap().clone(), vec![31]));
+        // A window melded by one companion is claimed against the others only.
+        assert!(claimed_by_other("main", 20));
+        assert!(claimed_by_other("buddy-92", 21));
+        assert!(!claimed_by_other("buddy-91", 20));
+        assert!(!claimed_by_other("buddy-91", 21));
+        for o in ["main", "buddy-91", "buddy-92"] {
+            with_owner(o, || {
+                STATE.lock().unwrap().anchor = 0;
+                STACK.lock().unwrap().clear();
+            });
+        }
+    }
+
+    #[test]
+    fn owners_and_overlay_labels_follow_window_labels() {
+        assert_eq!(owner_of_window("main"), "main");
+        assert_eq!(owner_of_window("buddy-3"), "buddy-3");
+        assert_eq!(owner_of_window("buddychat-3"), "buddy-3");
+        assert_eq!(overlay_label("main"), "meld");
+        assert_eq!(overlay_label("buddy-3"), "meld-buddy-3");
+    }
+
+    #[test]
+    fn forgetting_a_buddy_clears_only_its_meld() {
+        set_anchor("main", 40);
+        set_anchor("buddy-93", 50);
+        if let Ok(mut map) = OWNERS.lock() {
+            map.remove("buddy-93");
+        }
+        with_owner("main", || assert_eq!(STATE.lock().unwrap().anchor, 40));
+        with_owner("buddy-93", || assert_eq!(STATE.lock().unwrap().anchor, 0));
+        with_owner("main", || {
+            STATE.lock().unwrap().anchor = 0;
+            STACK.lock().unwrap().clear();
+        });
     }
 }

@@ -1,4 +1,4 @@
-import { useEffect, useState, type FormEvent, type ReactNode } from "react";
+import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import OrbSwitch from "@/components/orb/OrbSwitch";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { CHARACTERS, DEFAULT_CHARACTER, characterById } from "./characters/registry";
@@ -19,6 +19,8 @@ import {
   GROKBOT_MODS,
   GROKBOT_MOD_META,
   HIDDEN_GROKBOT_IDS,
+  hexToHsl,
+  hslToHex,
   isGrokBotMod,
   isLightColor,
   isModdableGrokBot,
@@ -287,6 +289,23 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
   const visiLook = isVisiFigure(settings.visiFigure) ? settings.visiFigure : DEFAULT_VISI_FIGURE;
   const grokbotMod: GrokBotMod = isGrokBotMod(settings.grokbotMod) ? settings.grokbotMod : DEFAULT_GROKBOT_MOD;
   const grokbotColor = normalizeGrokBotColor(settings.grokbotColor);
+  const [customColorOpen, setCustomColorOpen] = useState(false);
+  const [hexDraft, setHexDraft] = useState(grokbotColor);
+  const colorSaveTimer = useRef<number | null>(null);
+  const [curHue, curSat, curLight] = hexToHsl(grokbotColor);
+  const applyGrokBotColor = (hex: string, immediate = false) => {
+    const clean = normalizeGrokBotColor(hex);
+    setHexDraft(clean);
+    setGrokBotColor(clean);
+    patch({ grokbotColor: clean });
+    if (colorSaveTimer.current !== null) window.clearTimeout(colorSaveTimer.current);
+    const persist = () => {
+      colorSaveTimer.current = null;
+      void saveSettings({ ...settings, grokbotColor: clean }).then(onSaved).catch(() => undefined);
+    };
+    if (immediate) persist();
+    else colorSaveTimer.current = window.setTimeout(persist, 260);
+  };
   const pickerCharacters = CHARACTERS.filter((c) => !HIDDEN_GROKBOT_IDS.has(c.id));
   return (
     <form className="settings settings-shell" onSubmit={onSave}>
@@ -421,30 +440,66 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                             value={preset.hex}
                             aria-label={preset.name}
                             checked={active}
-                            onChange={() => {
-                              setGrokBotColor(preset.hex);
-                              patch({ grokbotColor: preset.hex });
-                              void saveSettings({ ...settings, grokbotColor: preset.hex }).then(onSaved).catch(() => undefined);
-                            }}
+                            onChange={() => applyGrokBotColor(preset.hex, true)}
                           />
                         </label>
                       );
                     })}
-                    <label className="grokbot-color-custom" title="Custom color">
-                      <input
-                        type="color"
-                        aria-label="Custom Grok Bot color"
-                        value={grokbotColor}
-                        onChange={(e) => {
-                          const hex = normalizeGrokBotColor(e.target.value);
-                          setGrokBotColor(hex);
-                          patch({ grokbotColor: hex });
-                          void saveSettings({ ...settings, grokbotColor: hex }).then(onSaved).catch(() => undefined);
-                        }}
-                      />
-                      <span aria-hidden="true">+</span>
-                    </label>
+                    <button
+                      type="button"
+                      className={customColorOpen ? "grokbot-color-custom is-open" : "grokbot-color-custom"}
+                      title="Custom color"
+                      aria-label="Custom color"
+                      aria-expanded={customColorOpen}
+                      onClick={() => {
+                        setHexDraft(grokbotColor);
+                        setCustomColorOpen((v) => !v);
+                      }}
+                    >
+                      <span aria-hidden="true">{customColorOpen ? "×" : "+"}</span>
+                    </button>
                   </div>
+                  {customColorOpen && (
+                    <div className="grokbot-custom-picker">
+                      <label className="grokbot-slider-row">
+                        <span>Hue</span>
+                        <input
+                          type="range"
+                          className="grokbot-hue-slider"
+                          min={0}
+                          max={359}
+                          value={curHue}
+                          onChange={(e) => applyGrokBotColor(hslToHex(Number(e.target.value), Math.max(curSat, 78), Math.min(82, Math.max(24, curLight))))}
+                        />
+                      </label>
+                      <label className="grokbot-slider-row">
+                        <span>Tone</span>
+                        <input
+                          type="range"
+                          min={10}
+                          max={96}
+                          value={curLight}
+                          onChange={(e) => applyGrokBotColor(hslToHex(curHue, curSat < 8 ? 0 : Math.max(curSat, 72), Number(e.target.value)))}
+                        />
+                      </label>
+                      <label className="grokbot-hex-row">
+                        <span>Hex</span>
+                        <input
+                          type="text"
+                          value={hexDraft}
+                          maxLength={7}
+                          spellCheck={false}
+                          onChange={(e) => {
+                            const v = e.target.value;
+                            setHexDraft(v);
+                            if (/^#[0-9a-fA-F]{6}$/.test(v.trim())) {
+                              applyGrokBotColor(v.trim(), false);
+                            }
+                          }}
+                        />
+                      </label>
+                    </div>
+                  )}
                 </fieldset>
               )}
               {isModdableGrokBot(selectedCharacter.id) && (

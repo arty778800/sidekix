@@ -671,46 +671,84 @@ export class GrokBot3DRenderer {
 }
 
 const snapshotCache = new Map<string, string | null>();
+const MAX_SNAPSHOT_CACHE = 72;
+let sharedSnapCanvas: HTMLCanvasElement | null = null;
+let sharedSnapRenderer: GrokBot3DRenderer | null = null;
 
-/** Renders a single crisp static PNG preview for Settings tiles & mod chips, then tears down WebGL immediately. */
+/** Renders a crisp static PNG preview using ONE shared offscreen WebGL context (never thrashes WebGL contexts on macOS WKWebView). */
 export function renderGrokBot3DSnapshot(mod: GrokBot3DMod, baseColor: string, size = 128): string | null {
   const cleanColor = normalizeGrokBotColor(baseColor);
   const key = mod + ":" + cleanColor + ":" + size;
   if (snapshotCache.has(key)) return snapshotCache.get(key) ?? null;
   try {
-    const canvas = document.createElement("canvas");
-    canvas.width = size;
-    canvas.height = size;
-    const renderer = new GrokBot3DRenderer(canvas);
-    if (!renderer.ok) {
+    if (!sharedSnapCanvas || !sharedSnapRenderer || !sharedSnapRenderer.ok) {
+      sharedSnapCanvas = document.createElement("canvas");
+      sharedSnapCanvas.width = size;
+      sharedSnapCanvas.height = size;
+      sharedSnapRenderer = new GrokBot3DRenderer(sharedSnapCanvas);
+    }
+    if (!sharedSnapRenderer.ok) {
       snapshotCache.set(key, null);
       return null;
     }
-    try {
-      renderer.resize(size, 1);
-      renderer.draw({
-        time: 1.6,
-        mod,
-        baseColor: cleanColor,
-        offsetX: 0,
-        offsetY: 0,
-        scaleX: 1,
-        scaleY: 1,
-        rotX: 0,
-        rotY: 0,
-        rotZ: 0,
-        voice: 0,
-        error: 0,
-        drawEyes: true,
-      });
-      const url = canvas.toDataURL("image/png");
-      snapshotCache.set(key, url);
-      return url;
-    } finally {
-      renderer.dispose();
+    sharedSnapRenderer.resize(size, 1);
+    sharedSnapRenderer.draw({
+      time: 1.6,
+      mod,
+      baseColor: cleanColor,
+      offsetX: 0,
+      offsetY: 0,
+      scaleX: 1,
+      scaleY: 1,
+      rotX: 0,
+      rotY: 0,
+      rotZ: 0,
+      voice: 0,
+      error: 0,
+      drawEyes: true,
+    });
+    const url = sharedSnapCanvas.toDataURL("image/png");
+    if (snapshotCache.size >= MAX_SNAPSHOT_CACHE) {
+      const oldest = snapshotCache.keys().next().value;
+      if (oldest !== undefined) snapshotCache.delete(oldest);
     }
+    snapshotCache.set(key, url);
+    return url;
   } catch {
     snapshotCache.set(key, null);
     return null;
   }
+}
+
+export function hslToHex(h: number, s: number, l: number): string {
+  const hue = ((h % 360) + 360) % 360;
+  const sat = Math.max(0, Math.min(1, s / 100));
+  const lig = Math.max(0, Math.min(1, l / 100));
+  const c = (1 - Math.abs(2 * lig - 1)) * sat;
+  const x = c * (1 - Math.abs(((hue / 60) % 2) - 1));
+  const m = lig - c / 2;
+  let r = 0, g = 0, b = 0;
+  if (hue < 60) { r = c; g = x; }
+  else if (hue < 120) { r = x; g = c; }
+  else if (hue < 180) { g = c; b = x; }
+  else if (hue < 240) { g = x; b = c; }
+  else if (hue < 300) { r = x; b = c; }
+  else { r = c; b = x; }
+  const toHex = (v: number) => Math.round((v + m) * 255).toString(16).padStart(2, "0").toUpperCase();
+  return "#" + toHex(r) + toHex(g) + toHex(b);
+}
+
+export function hexToHsl(hex: string): [number, number, number] {
+  const [r, g, b] = parseHexRgb(hex);
+  const max = Math.max(r, g, b);
+  const min = Math.min(r, g, b);
+  const l = (max + min) / 2;
+  if (max === min) return [0, 0, Math.round(l * 100)];
+  const d = max - min;
+  const s = l > 0.5 ? d / (2 - max - min) : d / (max + min);
+  let h = 0;
+  if (max === r) h = ((g - b) / d + (g < b ? 6 : 0)) * 60;
+  else if (max === g) h = ((b - r) / d + 2) * 60;
+  else h = ((r - g) / d + 4) * 60;
+  return [Math.round(h), Math.round(s * 100), Math.round(l * 100)];
 }

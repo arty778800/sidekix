@@ -21,16 +21,9 @@ const SHOW_FRACTION = 0.85;
 const RISE_MS = 440;
 const HOLD_MS = 120;
 const PLOP_MS = 360;
-const CLOSE_MS = 300;
-/** Panel open: uniform jelly-spring scale + lift + fade, ~440 ms. */
-const OPEN_MS = 440;
-const OPEN_SCALE = 0.76;
-const LIFT_PX = 26;
-/** Panel close: UI clears first, then a steep uniform collapse toward the companion, done by ~280 ms. */
-const CLOSE_DELAY_MS = 40;
-const CLOSE_COLLAPSE_MS = 240;
-const CLOSE_SCALE = 0.72;
-const CLOSE_LIFT = 22 / 26;
+const CLOSE_MS = 360;
+/** Panel scale at the start of the open (a thin strip at its bottom edge). */
+const PANEL_START = 0.04;
 /** Gap kept between his feet and the panel's moving top edge while rising. */
 const FEET_GAP = 3;
 
@@ -41,40 +34,6 @@ const lerp = (a: number, b: number, t: number) => a + (b - a) * t;
 const easeOutCubic = (t: number) => 1 - Math.pow(1 - t, 3);
 const easeInOutCubic = (t: number) => (t < 0.5 ? 4 * t * t * t : 1 - Math.pow(-2 * t + 2, 3) / 2);
 /** Lands past the target and settles back: the plop. */
-/** CSS cubic-bezier(x1, y1, x2, y2) evaluated for progress x. */
-function cubicBezier(x1: number, y1: number, x2: number, y2: number) {
-  const cx = 3 * x1;
-  const bx = 3 * (x2 - x1) - cx;
-  const ax = 1 - cx - bx;
-  const cy = 3 * y1;
-  const by = 3 * (y2 - y1) - cy;
-  const ay = 1 - cy - by;
-  const sx = (t: number) => ((ax * t + bx) * t + cx) * t;
-  const sy = (t: number) => ((ay * t + by) * t + cy) * t;
-  const dx = (t: number) => (3 * ax * t + 2 * bx) * t + cx;
-  return (x: number) => {
-    if (x <= 0) return 0;
-    if (x >= 1) return 1;
-    let t = x;
-    for (let i = 0; i < 8; i++) {
-      const err = sx(t) - x;
-      if (Math.abs(err) < 1e-5) break;
-      const d = dx(t);
-      if (Math.abs(d) < 1e-6) break;
-      t -= err / d;
-    }
-    return sy(t);
-  };
-}
-/** Open: subtle spring-like settle (cubic-bezier(0.22, 1.06, 0.36, 1)). */
-const easeOpen = cubicBezier(0.2, 1.16, 0.32, 1);
-/** Close: quick ease-in (cubic-bezier(0.4, 0, 0.85, 0.6)). */
-const easeClose = cubicBezier(0.55, 0.05, 0.85, 0.18);
-/** Lift offset: toward the companion. Up-opening chat has him below the panel, so +y. */
-function lift(up: boolean, k: number) {
-  return (up ? 1 : -1) * LIFT_PX * k;
-}
-
 function easeOutBack(t: number, overshoot = 1.35) {
   const c = overshoot + 1;
   return 1 + c * Math.pow(t - 1, 3) + overshoot * Math.pow(t - 1, 2);
@@ -157,11 +116,9 @@ function setShift(shift: number) {
   setVar("--peek-shift", shift.toFixed(2) + "px");
 }
 
-/** Uniform panel transform: scale s on both axes, lift ty px, opacity op. */
-function setPanel(s: number, ty: number, op: number) {
-  setVar("--panel-s", s.toFixed(4));
-  setVar("--panel-ty", ty.toFixed(2) + "px");
-  setVar("--panel-op", clamp(op, 0, 1).toFixed(4));
+function setPanel(sy: number, sx = 1) {
+  setVar("--panel-sy", sy.toFixed(4));
+  setVar("--panel-sx", sx.toFixed(4));
 }
 
 function setSquash(sx: number, sy: number) {
@@ -175,8 +132,13 @@ function setMorphClass(on: boolean) {
 
 function clearAll() {
   const s = root().style;
-  for (const name of ["--peek-shift", "--peek-sx", "--peek-sy", "--panel-s", "--panel-ty", "--panel-op"]) s.removeProperty(name);
+  for (const name of ["--peek-shift", "--peek-sx", "--peek-sy", "--panel-sy", "--panel-sx"]) s.removeProperty(name);
   setMorphClass(false);
+}
+
+/** Top edge of the panel as drawn at vertical scale sy (origin at its bottom edge). */
+function drawnTop(g: Geom, sy: number) {
+  return g.panelBottom - g.panelH * sy;
 }
 
 /**
@@ -207,9 +169,9 @@ export function usePeekMorph(chat: boolean, open: boolean, character: Character)
       const resuming = phase.current === "closing";
       phase.current = "open";
       if (!reduce && !resuming) {
-        // Before the first paint of the chat: panel small, lifted toward the companion, invisible.
+        // Before the first paint of the chat: panel collapsed to a strip at its bottom edge.
         setMorphClass(true);
-        setPanel(OPEN_SCALE, lift(!!document.querySelector(".app.is-up"), 1), 0);
+        setPanel(PANEL_START);
         setShift(shift.current);
       }
       const begin = (tries: number) => {
@@ -228,26 +190,29 @@ export function usePeekMorph(chat: boolean, open: boolean, character: Character)
         }
         setMorphClass(true);
         const from = shift.current;
-        // Resume from wherever a close left the panel.
-        const sFrom = resuming ? cssNum("--panel-s", OPEN_SCALE) : OPEN_SCALE;
-        const tyFrom = resuming ? cssNum("--panel-ty", lift(g.up, 1)) : lift(g.up, 1);
-        const opFrom = resuming ? cssNum("--panel-op", 0) : 0;
+        const panelFrom = resuming ? cssNum("--panel-sy", PANEL_START) : PANEL_START;
         const start = performance.now();
         const rise = (now: number) => {
-          const t = clamp((now - start) / OPEN_MS, 0, 1);
-          const e = easeOpen(t);
-          // Uniform scale + short lift + fade: the panel keeps its shape the whole way.
-          setPanel(lerp(sFrom, 1, e), lerp(tyFrom, 0, e), lerp(opFrom, 1, easeOutCubic(clamp(t / 0.6, 0, 1))));
-          const s = lerp(from, g.apex, easeOutCubic(clamp((now - start) / RISE_MS, 0, 1)));
+          const t = clamp((now - start) / RISE_MS, 0, 1);
+          const e = easeOutCubic(t);
+          const sy = lerp(panelFrom, 1, e);
+          let s = lerp(from, g.apex, e);
+          if (g.up) {
+            // Keep his feet at or above the panel's moving top edge once he has reached it.
+            const limit = drawnTop(g, sy) - FEET_GAP - g.foot0;
+            if (s > limit && from <= limit + 1) s = limit;
+            else if (s > limit && t > 0.35) s = limit;
+          }
           shift.current = s;
           setShift(s);
-          if (t >= 1) setPanel(1, 0, 1);
-          if (t < 1 || now - start < RISE_MS) {
+          setPanel(sy);
+          if (t < 1) {
             raf.current = requestAnimationFrame(rise);
             return;
           }
           shift.current = g.apex;
           setShift(g.apex);
+          setPanel(1);
           timers.current.push(
             window.setTimeout(() => {
               const plopStart = performance.now();
@@ -281,8 +246,7 @@ export function usePeekMorph(chat: boolean, open: boolean, character: Character)
     if (phase.current === "idle") return;
 
     if (chat && !open) {
-      // Closing: the panel eases back toward the companion, uniformly smaller and fading,
-      // while he rides back down to his spot.
+      // Closing: ride back down while the panel squishes down under him.
       stop();
       phase.current = "closing";
       const g = geom.current;
@@ -293,19 +257,23 @@ export function usePeekMorph(chat: boolean, open: boolean, character: Character)
       }
       setMorphClass(true);
       const from = shift.current;
-      const sFrom = cssNum("--panel-s", 1);
-      const tyFrom = cssNum("--panel-ty", 0);
-      const opFrom = cssNum("--panel-op", 1);
-      const up = g ? g.up : !!document.querySelector(".app.is-up");
+      const panelFrom = cssNum("--panel-sy", 1);
       const start = performance.now();
       const close = (now: number) => {
         const t = clamp((now - start) / CLOSE_MS, 0, 1);
-        const tc = clamp((now - start - CLOSE_DELAY_MS) / CLOSE_COLLAPSE_MS, 0, 1);
-        const e = easeClose(tc);
-        setPanel(lerp(sFrom, CLOSE_SCALE, e), lerp(tyFrom, lift(up, CLOSE_LIFT), e), lerp(opFrom, 0, e));
-        const s = lerp(from, 0, easeInOutCubic(t));
+        const e = easeInOutCubic(t);
+        const sy = lerp(panelFrom, 0.02, e);
+        const sx = lerp(1, 1.04, e);
+        let s = lerp(from, 0, e);
+        if (g?.up) {
+          // Ride the panel's moving top edge down, but never sink below his own spot.
+          const ride = drawnTop(g, sy) - FEET_GAP - g.foot0;
+          s = Math.max(lerp(from, 0, e), Math.min(ride, 0));
+          if (t > 0.85) s = lerp(s, 0, (t - 0.85) / 0.15);
+        }
         shift.current = s;
         setShift(s);
+        setPanel(sy, sx);
         if (t < 1) raf.current = requestAnimationFrame(close);
         else {
           shift.current = 0;

@@ -17,6 +17,25 @@ import type { Character } from "./registry";
 import { GROK_BOT_SHAPES, watchGrokBotShape } from "./grokBotShapes";
 import { DEFAULT_GROKBOT_COLOR, isLightColor, isModdableGrokBot, renderGrokBot3DSnapshot, type GrokBotMod } from "./GrokBot3DFigure";
 
+// Pre-baked stills (src/assets/previews/*.png), rendered once with the exact same snapshot code
+// below and bundled with the app, so the Settings > Companion grid paints every tile on the first
+// frame instead of booting WebGL renderers one at a time (the fluffy friends alone took seconds).
+const bakedFiles = import.meta.glob("../assets/previews/*.png", { eager: true, query: "?url", import: "default" }) as Record<
+  string,
+  string
+>;
+const baked = new Map<string, string>();
+for (const [path, url] of Object.entries(bakedFiles)) {
+  const name = path.split("/").pop()?.replace(/\.png$/, "");
+  if (name) baked.set(name, url);
+}
+function bakedStill(character: Character, visiFigure: FigureName): string | null {
+  const key = character.type === "visi" ? "visi__" + visiFigure : character.id;
+  return baked.get(key) ?? null;
+}
+// Warm the browser image cache as soon as this module loads.
+if (typeof Image !== "undefined") for (const url of baked.values()) { const img = new Image(); img.src = url; }
+
 const stills = new Map<string, Promise<string | null>>();
 
 const wait = (ms: number) => new Promise<void>((resolve) => window.setTimeout(resolve, ms));
@@ -243,10 +262,11 @@ export function CharacterPreview({
   grokbotColor?: string;
 }) {
   const needsStill = character.type === "fluffy" || character.type === "visi" || character.type === "tension" || character.type === "inok";
-  const [still, setStill] = useState<string | null>(null);
+  const prebaked = needsStill ? bakedStill(character, visiFigure) : null;
+  const [rendered, setStill] = useState<string | null>(null);
   const [failed, setFailed] = useState(false);
   useEffect(() => {
-    if (!needsStill) return;
+    if (!needsStill || prebaked) return;
     let alive = true;
     setStill(null);
     setFailed(false);
@@ -258,7 +278,9 @@ export function CharacterPreview({
     return () => {
       alive = false;
     };
-  }, [character, needsStill, visiFigure]);
+  }, [character, needsStill, visiFigure, prebaked]);
+
+  const still = prebaked ?? rendered;
 
   if (character.type === "winkfold" && character.winkfold) {
     return (

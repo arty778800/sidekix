@@ -43,6 +43,7 @@ secrets*
 !src-tauri/icons/*.png
 !public/*.png
 !src/assets/characters/*/*.png
+!src/assets/previews/*.png
 
 # Editors
 .vscode/*

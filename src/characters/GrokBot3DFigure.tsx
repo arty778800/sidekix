@@ -1,10 +1,22 @@
-// 3D WebGL Grok Bot companion figure for the 8 GrokBot 3D Studio mods.
-// Mirrors VisiFigure's shared setting store so Settings > Companion > 3D Style updates the
-// live desktop companion and any Desktop Crew buddies immediately.
+// 3D WebGL Grok Bot companion driven directly by @bible-strong/avatar-core!
+// Keeps 100% of OG Grok Bot's whimsical personality (look-around, blink, 360-degree spins,
+// squash-and-stretch, and state expressions) by syncing the 3D WebGL orb AND a pixel-locked
+// SVG eye overlay to the real AvatarEngine every frame.
 
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useId, useRef, useState } from "react";
+import {
+  advanceEngine,
+  characterOf,
+  createAvatarEngine,
+  engineFrame,
+  renderCharacterFrame,
+  resolveStateName,
+  seedOfName,
+  setEngineState,
+  type AvatarEngine,
+} from "@bible-strong/avatar-core";
 import { liveLevel } from "../voice";
-import type { Character, StateName } from "./registry";
+import { entryFor, type Character, type StateName } from "./registry";
 import {
   DEFAULT_GROKBOT_MOD,
   GROKBOT_MODS,
@@ -14,7 +26,6 @@ import {
   isModdableGrokBot,
   renderGrokBot3DSnapshot,
   type GrokBot3DMod,
-  type GrokBot3DMood,
   type GrokBotMod,
 } from "./grokbot3d/renderer";
 
@@ -32,9 +43,24 @@ export {
 /** Must match layout.rs / companion.ts: the window width and where the feet rest in it. */
 const WINDOW = 192;
 const FOOT = 158;
-/** Drawn canvas square in CSS px; sphere bottom sits at footY = 0.83 so it rests cleanly on FOOT. */
+/** 156 px WebGL canvas with R = 0.6154 => exact 96.0 px sphere diameter resting flush on FOOT = 158. */
 const SIZE = 156;
 const FOOT_Y = 0.8277;
+const SPHERE_R = 0.6154;
+/** 120 px SVG (viewBox -150..150, R=120 => 96.0 px diameter) aligned 1:1 with WebGL sphere center (78.0, 81.12). */
+const SVG_SIZE = 120;
+const SVG_LEFT = 18.0;
+const SVG_TOP = 21.12;
+
+const AVATAR_STATE: Record<StateName, string> = {
+  startup: "waking",
+  idle: "idle",
+  listening: "listening",
+  thinking: "thinking",
+  talking: "streaming",
+  walking: "idle",
+  sitting: "idle",
+};
 
 // ---- the 3D mod chosen in Settings, shared with the companion on screen ----
 let chosenMod: GrokBotMod = DEFAULT_GROKBOT_MOD;
@@ -63,13 +89,30 @@ export function useGrokBotMod(): GrokBotMod {
   return mod;
 }
 
-function toMood(state: StateName, error: boolean, happyUntil: number, now: number): GrokBot3DMood {
-  if (error) return "error";
-  if (now < happyUntil) return "happy";
-  if (state === "listening") return "listening";
-  if (state === "thinking") return "thinking";
-  if (state === "talking") return "talking";
-  return "idle";
+function eyeStyleFor(mod: GrokBot3DMod, isWhite: boolean): { fill: string; filter?: string; neonRing?: boolean } {
+  if (mod === "hologram") {
+    return { fill: isWhite ? "#063a52" : "#cdfcff", filter: "drop-shadow(0 0 3px rgba(45, 240, 255, 0.7))" };
+  }
+  if (mod === "neon") {
+    return {
+      fill: isWhite ? "#0e0e0e" : "#ffffff",
+      filter: isWhite ? undefined : "drop-shadow(0 0 2.5px rgba(255, 255, 255, 0.55))",
+      neonRing: true,
+    };
+  }
+  if (mod === "glass") {
+    return {
+      fill: isWhite ? "#0e0e0e" : "#ffffff",
+      filter: isWhite ? "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.25))" : "drop-shadow(0 0 3px rgba(130, 210, 255, 0.55))",
+    };
+  }
+  if (mod === "disco") {
+    return {
+      fill: isWhite ? "#0c0c10" : "#ffffff",
+      filter: isWhite ? "drop-shadow(0 0 2px rgba(255, 255, 255, 0.8))" : "drop-shadow(0 0 2.5px rgba(0, 0, 0, 0.85))",
+    };
+  }
+  return { fill: isWhite ? "#0e0e0e" : "#ffffff" };
 }
 
 export function GrokBot3DFigure({
@@ -85,137 +128,157 @@ export function GrokBot3DFigure({
   running: boolean;
   error: boolean;
 }) {
+  const clipId = useId();
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<GrokBot3DRenderer | null>(null);
-  const stateRef = useRef<StateName>(state);
+  const engineRef = useRef<AvatarEngine | null>(null);
+  const charDefRef = useRef<ReturnType<typeof characterOf> | null>(null);
+  const bodyGroupRef = useRef<SVGGElement>(null);
+  const clipPathRef = useRef<SVGPathElement>(null);
+  const leftEyeRef = useRef<SVGPathElement>(null);
+  const rightEyeRef = useRef<SVGPathElement>(null);
+  const neonEyeRingRef = useRef<SVGPathElement>(null);
   const prevStateRef = useRef<StateName>(state);
   const errorRef = useRef<boolean>(error);
   const modRef = useRef<GrokBot3DMod>(mod);
-  const happyUntilRef = useRef<number>(0);
   const isWhite = character.id === "grok-white";
 
   modRef.current = mod;
   errorRef.current = error;
 
-  // Celebrate briefly when a reply finishes (thinking or talking -> idle).
-  useEffect(() => {
-    const prev = prevStateRef.current;
-    prevStateRef.current = state;
-    stateRef.current = state;
-    if (state === "idle" && (prev === "thinking" || prev === "talking") && !error) {
-      happyUntilRef.current = performance.now() + 2100;
-    }
-  }, [state, error]);
+  const targetState = (s: StateName, failed: boolean, before: StateName) => {
+    if (failed) return "failed";
+    if (s === "idle" && (before === "thinking" || before === "talking")) return "finished";
+    return entryFor(character, s).avatarState ?? AVATAR_STATE[s];
+  };
 
-  // Create WebGL renderer once per mount and dispose cleanly on unmount.
+  // Create real AvatarEngine + WebGL renderer once per character mount.
   useEffect(() => {
     const canvas = canvasRef.current;
-    if (!canvas) return;
+    if (!canvas || !character.avatarData) return;
+    const chDef = characterOf(character.avatarData as never);
+    const eng = createAvatarEngine({ seed: seedOfName(chDef.name ?? character.id) });
+    const first = resolveStateName(targetState(state, error, state));
+    setEngineState(eng, first);
+    charDefRef.current = chDef;
+    engineRef.current = eng;
+    prevStateRef.current = state;
+
     const renderer = new GrokBot3DRenderer(canvas);
-    if (!renderer.ok) return;
-    renderer.resize(SIZE, 2);
-    rendererRef.current = renderer;
+    if (renderer.ok) {
+      renderer.resize(SIZE, 2);
+      rendererRef.current = renderer;
+    }
     return () => {
       renderer.dispose();
       rendererRef.current = null;
+      engineRef.current = null;
+      charDefRef.current = null;
     };
-  }, []);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [character.id]);
 
-  // Animation loop: paused cleanly when hidden / reduced motion (draws one crisp still frame).
+  // Follow Sidekix state changes identically to AvatarFigure.
+  useEffect(() => {
+    const eng = engineRef.current;
+    if (!eng) return;
+    const before = prevStateRef.current;
+    prevStateRef.current = state;
+    const next = resolveStateName(targetState(state, error, before));
+    setEngineState(eng, next);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [state, error]);
+
+  // Drive both WebGL 3D orb and real AvatarEngine SVG eyes in 1:1 lockstep.
   useEffect(() => {
     const renderer = rendererRef.current;
-    if (!renderer || !renderer.ok) return;
+    const eng = engineRef.current;
+    const chDef = charDefRef.current;
+    if (!renderer || !renderer.ok || !eng || !chDef) return;
 
     let raf = 0;
     let lastTs = performance.now();
     let elapsed = 0;
     let smoothVoice = 0;
     let smoothError = errorRef.current ? 1 : 0;
-    let lookX = 0.0;
-    let lookY = 0.0;
-    let targetLookX = 0.0;
-    let targetLookY = 0.0;
-    let nextLookAt = lastTs + 2400;
-    let nextBlinkAt = lastTs + 2600 + Math.random() * 2400;
-    let blinkStart = -1;
 
-    const renderOnce = (now: number, dt: number) => {
+    const renderOnce = (dt: number) => {
       elapsed += dt;
-      const mood = toMood(stateRef.current, errorRef.current, happyUntilRef.current, now);
+      if (dt > 0) advanceEngine(eng, dt);
+      const ef = engineFrame(eng);
+      const rf = renderCharacterFrame(chDef, ef);
 
-      // Smooth voice loudness when talking.
-      const rawVoice = mood === "talking" ? Math.min(1, liveLevel() * 1.45) : 0;
-      smoothVoice += (rawVoice - smoothVoice) * Math.min(1, dt * 16);
+      const rawVoice = state === "talking" ? Math.min(1, liveLevel() * 1.4) : 0;
+      smoothVoice += (rawVoice - smoothVoice) * Math.min(1, Math.max(dt, 0.016) * 16);
       const errTarget = errorRef.current ? 1 : 0;
-      smoothError += (errTarget - smoothError) * Math.min(1, dt * 10);
+      smoothError += (errTarget - smoothError) * Math.min(1, Math.max(dt, 0.016) * 10);
 
-      // Natural blinking (~160 ms total close+open).
-      let blink = 0;
-      if (blinkStart < 0 && now >= nextBlinkAt) {
-        blinkStart = now;
-        nextBlinkAt = now + 3100 + Math.random() * 2800;
-      }
-      if (blinkStart >= 0) {
-        const bt = (now - blinkStart) / 160;
-        if (bt >= 1) {
-          blinkStart = -1;
-        } else {
-          blink = Math.sin(bt * Math.PI);
-        }
-      }
-
-      // Subtle expressive gaze targets per mood.
-      if (mood === "thinking") {
-        targetLookX = Math.sin(elapsed * 1.3) * 0.24;
-        targetLookY = 0.16 + Math.cos(elapsed * 1.1) * 0.06;
-      } else if (mood === "listening") {
-        targetLookX = Math.sin(elapsed * 0.9) * 0.10;
-        targetLookY = 0.05;
-      } else if (mood === "error") {
-        targetLookX = Math.sin(elapsed * 22.0) * 0.14;
-        targetLookY = -0.06;
-      } else if (now >= nextLookAt) {
-        targetLookX = (Math.random() - 0.5) * 0.20;
-        targetLookY = (Math.random() - 0.5) * 0.10;
-        nextLookAt = now + 2200 + Math.random() * 2800;
-      }
-      lookX += (targetLookX - lookX) * Math.min(1, dt * 5.5);
-      lookY += (targetLookY - lookY) * Math.min(1, dt * 5.5);
+      // Map AvatarEngine's 2D affine transform [a, b, c, d, e, f] (in -150..150 viewBox, R=120)
+      // directly into WebGL normalized space so orb + eyes move, bounce, squash & zoom together.
+      const [a, b, c, d, tx, ty] = rf.transform;
+      const offsetX = (tx / 120) * SPHERE_R;
+      const offsetY = -(ty / 120) * SPHERE_R;
 
       renderer.resize(SIZE, 2);
       renderer.draw({
         time: elapsed,
         mod: modRef.current,
         isWhite,
-        mood,
+        offsetX,
+        offsetY,
+        scaleX: a,
+        scaleY: d,
+        rotX: ef.rotation[0] ?? 0,
+        rotY: ef.rotation[1] ?? 0,
+        rotZ: ef.rotation[2] ?? 0,
         voice: smoothVoice,
         error: smoothError,
-        blink,
-        lookX,
-        lookY,
+        drawEyes: false,
       });
+
+      // Update pixel-locked SVG eye overlay with real AvatarEngine paths (blinks, look-around, spins!).
+      if (bodyGroupRef.current) {
+        bodyGroupRef.current.setAttribute("transform", `matrix(${a} ${b} ${c} ${d} ${tx} ${ty})`);
+      }
+      if (clipPathRef.current) {
+        clipPathRef.current.setAttribute("d", rf.geometry.headPath);
+      }
+      if (leftEyeRef.current) {
+        leftEyeRef.current.setAttribute("d", rf.geometry.leftVisible ? rf.geometry.leftPath : "");
+      }
+      if (rightEyeRef.current) {
+        const rPath = rf.geometry.rightVisible ? rf.geometry.rightPath : "";
+        rightEyeRef.current.setAttribute("d", rPath);
+        if (neonEyeRingRef.current) {
+          neonEyeRingRef.current.setAttribute("d", rPath);
+        }
+      }
     };
 
     if (!running) {
-      renderOnce(lastTs, 0);
+      renderOnce(0);
       return;
     }
 
     const tick = (now: number) => {
       const dt = Math.min(0.1, Math.max(0, (now - lastTs) / 1000));
       lastTs = now;
-      renderOnce(now, dt);
+      renderOnce(dt);
       raf = window.requestAnimationFrame(tick);
     };
     raf = window.requestAnimationFrame(tick);
     return () => {
       window.cancelAnimationFrame(raf);
     };
-  }, [running, isWhite, mod]);
+  }, [running, isWhite, mod, state]);
+
+  // Per-mod eye overlay scale & offset so Planet/Particles/Ghost match their exact sphere radii.
+  const overlayScale = mod === "planet" ? 0.86 : mod === "particles" ? 0.88 : mod === "ghost" ? 0.92 : 1;
+  const overlayShiftY = mod === "ghost" ? -4.68 : 0;
+  const eyeStyle = eyeStyleFor(mod, isWhite);
 
   return (
-    <canvas
-      ref={canvasRef}
+    <div
       className="char-grokbot3d"
       aria-hidden="true"
       style={{
@@ -224,6 +287,45 @@ export function GrokBot3DFigure({
         left: (WINDOW - SIZE) / 2,
         top: FOOT - FOOT_Y * SIZE,
       }}
-    />
+    >
+      <canvas ref={canvasRef} style={{ width: SIZE, height: SIZE, display: "block" }} />
+      <svg
+        viewBox="-150 -150 300 300"
+        style={{
+          position: "absolute",
+          left: SVG_LEFT,
+          top: SVG_TOP + overlayShiftY,
+          width: SVG_SIZE,
+          height: SVG_SIZE,
+          overflow: "visible",
+          pointerEvents: "none",
+          transform: overlayScale === 1 ? undefined : `scale(${overlayScale})`,
+          transformOrigin: "center center",
+          filter: eyeStyle.filter,
+        }}
+      >
+        <defs>
+          <clipPath id={clipId}>
+            <path ref={clipPathRef} />
+          </clipPath>
+        </defs>
+        <g ref={bodyGroupRef}>
+          <g clipPath={`url(#${clipId})`} fill={eyeStyle.fill}>
+            <path ref={leftEyeRef} />
+            {eyeStyle.neonRing && (
+              <path
+                ref={neonEyeRingRef}
+                fill="none"
+                stroke="#ff28cc"
+                strokeWidth={8}
+                strokeLinejoin="round"
+                opacity={0.78}
+              />
+            )}
+            <path ref={rightEyeRef} />
+          </g>
+        </g>
+      </svg>
+    </div>
   );
 }

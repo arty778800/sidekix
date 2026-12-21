@@ -17,7 +17,7 @@ import { CharacterView } from "./characters/CharacterView";
 import { useWander } from "./characters/useWander";
 import { characterById, CHARACTERS, DEFAULT_CHARACTER, type StateName } from "./characters/registry";
 import { setVisiFigure } from "./characters/VisiFigure";
-import { setGrokBotMod } from "./characters/GrokBot3DFigure";
+import { setGrokBotColor, setGrokBotMod } from "./characters/GrokBot3DFigure";
 import type { Mood } from "./OrbStage";
 
 interface BuddyInfo {
@@ -86,6 +86,7 @@ export function BuddyStage() {
           applyScale(settings.companionScale);
           setVisiFigure(settings.visiFigure);
           setGrokBotMod(settings.grokbotMod);
+          setGrokBotColor(settings.grokbotColor);
         })
         .catch(() => undefined);
     void loadSettings();

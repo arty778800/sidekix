@@ -11,6 +11,7 @@ import { useEffect, useRef } from "react";
 import { createAvatar, type AvatarController } from "@bible-strong/avatar-web";
 import { entryFor, type Character, type StateName } from "./registry";
 import { GROK_BOT_SHAPES, isColouredGrokBot, watchGrokBotShape } from "./grokBotShapes";
+import { isLightColor, isModdableGrokBot, useGrokBotColor } from "./GrokBot3DFigure";
 
 /** Must match layout.rs / companion.ts: the window width and where the feet rest in it. */
 const WINDOW = 192;
@@ -42,6 +43,8 @@ export function AvatarFigure({
   const host = useRef<HTMLDivElement>(null);
   const avatar = useRef<AvatarController | null>(null);
   const prev = useRef<StateName>(state);
+  const grokbotColor = useGrokBotColor();
+  const usesCustomColor = isModdableGrokBot(character.id);
   const size = character.avatarSize ?? 120;
   // Where the body's bottom edge sits in the square, 0..1 from the top (measured per character).
   const foot = character.footY ?? 0.92;
@@ -57,8 +60,12 @@ export function AvatarFigure({
     const el = host.current;
     if (!el || !character.avatarData) return;
     const first = target(state, error, state);
+    const rawData = character.avatarData as Record<string, unknown>;
+    const tintedData = usesCustomColor
+      ? { ...rawData, colors: { body: grokbotColor, eyes: isLightColor(grokbotColor) ? "#111318" : "#ffffff" } }
+      : rawData;
     const a = createAvatar(el, {
-      character: character.avatarData as never,
+      character: tintedData as never,
       state: first,
       size,
       ariaLabel: character.name,
@@ -76,7 +83,7 @@ export function AvatarFigure({
       avatar.current = null;
     };
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [character.id, size]);
+  }, [character.id, size, usesCustomColor ? grokbotColor : ""]);
 
   // Follow Sidekix's state.
   useEffect(() => {
@@ -100,7 +107,7 @@ export function AvatarFigure({
   return (
     <div
       ref={host}
-      className={isColouredGrokBot(character.id) ? "char-avatar is-grokbot-colour" : "char-avatar"}
+      className={isColouredGrokBot(character.id) || usesCustomColor ? "char-avatar is-grokbot-colour" : "char-avatar"}
       aria-hidden="true"
       style={{ width: size, height: size, left: (WINDOW - size) / 2, top: FOOT - foot * size }}
     />

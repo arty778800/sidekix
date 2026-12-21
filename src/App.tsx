@@ -41,7 +41,7 @@ import { open as openFileDialog } from "@tauri-apps/plugin-dialog";
 import { characterById, CHARACTERS, DEFAULT_CHARACTER } from "./characters/registry";
 import { fluffyWriting } from "./characters/FluffyFigure";
 import { setVisiFigure } from "./characters/VisiFigure";
-import { setGrokBotMod } from "./characters/GrokBot3DFigure";
+import { setGrokBotColor, setGrokBotMod } from "./characters/GrokBot3DFigure";
 import { invoke } from "@tauri-apps/api/core";
 import { finishJob, newJob, pushStep, relabel, type Job } from "./job";
 import { toast } from "@/components/liquid-glass/glass-toast";
@@ -1414,7 +1414,7 @@ export default function App() {
         setGlassBackground(settings.glassBackground !== false);
         setGlassShape(settings.glassShape === "egg" ? "egg" : "drops");
         setSkin(settings.skin || DEFAULT_CHARACTER);
-        setVisiFigure(settings.visiFigure); setGrokBotMod(settings.grokbotMod);
+        setVisiFigure(settings.visiFigure); setGrokBotMod(settings.grokbotMod); setGrokBotColor(settings.grokbotColor);
         applyCompanionScale(settings.companionScale);
         if (!settings.wizardDone && !settings.apiKey && !settings.localEnabled) {
           setWizard(true);
@@ -1878,7 +1878,7 @@ export default function App() {
                 setGlassBackground(settings.glassBackground !== false);
                 setGlassShape(settings.glassShape === "egg" ? "egg" : "drops");
                 setSkin(settings.skin || DEFAULT_CHARACTER);
-                setVisiFigure(settings.visiFigure); setGrokBotMod(settings.grokbotMod);
+                setVisiFigure(settings.visiFigure); setGrokBotMod(settings.grokbotMod); setGrokBotColor(settings.grokbotColor);
                 applyCompanionScale(settings.companionScale);
               }}
               onCleared={resetTabs}

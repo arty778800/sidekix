@@ -6,6 +6,7 @@ import { useEffect, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { CHARACTERS, characterById } from "./characters/registry";
+import { HIDDEN_GROKBOT_IDS } from "./characters/GrokBot3DFigure";
 
 interface BuddyInfo {
   id: string;
@@ -47,7 +48,7 @@ export function DesktopCrew({ selected }: { selected: string }) {
         <button
           type="button"
           disabled={busy}
-          onClick={() => run("buddy_spawn_many", { skins: CHARACTERS.map((c) => c.id).filter((id) => id !== selected) })}
+          onClick={() => run("buddy_spawn_many", { skins: CHARACTERS.map((c) => c.id).filter((id) => id !== selected && !HIDDEN_GROKBOT_IDS.has(id)) })}
         >
           Spawn all
         </button>

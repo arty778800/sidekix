@@ -36,8 +36,10 @@ export interface Settings {
   companionScale: number;
   /** v0.9.6: which of Visi's seven figures the Visi companion shows. */
   visiFigure?: string;
-  /** Grok Bot 3D Studio mod for White & Black Grok Bot. */
+  /** Grok Bot 3D Studio mod for Grok Bot. */
   grokbotMod?: string;
+  /** Unified Grok Bot base hex color (#RRGGBB). */
+  grokbotColor?: string;
   muted: boolean;
   aboutMe: string;
   voiceId: string;

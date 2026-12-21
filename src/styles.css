@@ -2345,6 +2345,58 @@ button.stop-btn {
   position: absolute;
   pointer-events: none;
 }
+.grokbot-color-row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 8px;
+  margin-top: 8px;
+}
+.grokbot-color-swatch {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 2px solid rgba(255, 255, 255, 0.24);
+  cursor: pointer;
+  position: relative;
+  transition: transform 110ms ease, border-color 110ms ease, box-shadow 110ms ease;
+}
+.grokbot-color-swatch:hover {
+  transform: scale(1.1);
+  border-color: rgba(255, 255, 255, 0.55);
+}
+.grokbot-color-swatch.is-active {
+  border-color: #3ee0c8;
+  box-shadow: 0 0 0 2px rgba(62, 224, 200, 0.35);
+  transform: scale(1.08);
+}
+.grokbot-color-swatch input {
+  position: absolute;
+  opacity: 0;
+  pointer-events: none;
+}
+.grokbot-color-custom {
+  width: 28px;
+  height: 28px;
+  border-radius: 999px;
+  border: 1.5px dashed rgba(255, 255, 255, 0.38);
+  background: conic-gradient(#ff2d95, #f97316, #eab308, #10b981, #06b6d4, #7c3aed, #ff2d95);
+  display: grid;
+  place-items: center;
+  cursor: pointer;
+  position: relative;
+  color: #ffffff;
+  font-weight: 700;
+  font-size: 15px;
+  line-height: 1;
+  text-shadow: 0 1px 3px rgba(0, 0, 0, 0.85);
+}
+.grokbot-color-custom input {
+  position: absolute;
+  inset: 0;
+  opacity: 0;
+  cursor: pointer;
+}
 .grokbot-mod-grid {
   display: grid;
   grid-template-columns: repeat(3, minmax(0, 1fr));

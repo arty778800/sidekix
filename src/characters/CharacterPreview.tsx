@@ -15,7 +15,7 @@ import { InokRenderer, type InokVariant } from "./inok/renderer";
 import { TENSION_MIX } from "./TensionFigure";
 import type { Character } from "./registry";
 import { GROK_BOT_SHAPES, watchGrokBotShape } from "./grokBotShapes";
-import { isModdableGrokBot, renderGrokBot3DSnapshot, type GrokBotMod } from "./GrokBot3DFigure";
+import { DEFAULT_GROKBOT_COLOR, isLightColor, isModdableGrokBot, renderGrokBot3DSnapshot, type GrokBotMod } from "./GrokBot3DFigure";
 
 const stills = new Map<string, Promise<string | null>>();
 
@@ -202,13 +202,18 @@ export function companionStill(character: Character, visiFigure: FigureName): Pr
   return pending;
 }
 
-function AvatarStill({ character, size }: { character: Character; size: number }) {
+function AvatarStill({ character, size, grokbotColor }: { character: Character; size: number; grokbotColor?: string }) {
   const host = useRef<HTMLDivElement>(null);
   useEffect(() => {
     const el = host.current;
     if (!el || !character.avatarData) return;
+    const rawData = character.avatarData as Record<string, unknown>;
+    const useColor = isModdableGrokBot(character.id) && grokbotColor;
+    const data = useColor
+      ? { ...rawData, colors: { body: grokbotColor, eyes: isLightColor(grokbotColor) ? "#111318" : "#ffffff" } }
+      : rawData;
     const a = createAvatar(el, {
-      character: character.avatarData as never,
+      character: data as never,
       state: "idle",
       size,
       ariaLabel: character.name,
@@ -220,7 +225,7 @@ function AvatarStill({ character, size }: { character: Character; size: number }
       stopShape?.();
       a.destroy();
     };
-  }, [character, size]);
+  }, [character, size, grokbotColor]);
   return <div ref={host} style={{ width: size, height: size }} />;
 }
 
@@ -229,11 +234,13 @@ export function CharacterPreview({
   size,
   visiFigure,
   grokbotMod = "default",
+  grokbotColor = DEFAULT_GROKBOT_COLOR,
 }: {
   character: Character;
   size: number;
   visiFigure: FigureName;
   grokbotMod?: GrokBotMod;
+  grokbotColor?: string;
 }) {
   const needsStill = character.type === "fluffy" || character.type === "visi" || character.type === "tension" || character.type === "inok";
   const [still, setStill] = useState<string | null>(null);
@@ -269,7 +276,7 @@ export function CharacterPreview({
   }
   if (character.type === "avatar") {
     if (isModdableGrokBot(character.id) && grokbotMod !== "default") {
-      const url = renderGrokBot3DSnapshot(grokbotMod, character.id === "grok-white", Math.max(96, size * 2));
+      const url = renderGrokBot3DSnapshot(grokbotMod, grokbotColor, Math.max(96, size * 2));
       if (url) {
         return (
           <span className="companion-preview" aria-hidden="true" style={{ width: size, height: size }}>
@@ -280,7 +287,7 @@ export function CharacterPreview({
     }
     return (
       <span className="companion-preview" aria-hidden="true" style={{ width: size, height: size }}>
-        <AvatarStill character={character} size={Math.round(size * 0.96)} />
+        <AvatarStill character={character} size={Math.round(size * 0.96)} grokbotColor={grokbotColor} />
       </span>
     );
   }

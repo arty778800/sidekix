@@ -66,6 +66,7 @@ pub const DEFAULT_VISI_FIGURE: &str = "visitor";
 /// Grok Bot 3D Studio mods for White & Black Grok Bot.
 pub const GROKBOT_MODS: &[&str] = &["default", "neon", "glass", "hologram", "disco", "toon", "particles", "planet", "ghost"];
 pub const DEFAULT_GROKBOT_MOD: &str = "default";
+pub const DEFAULT_GROKBOT_COLOR: &str = "#141519";
 /// Companions that no longer ship; a saved choice of one of these falls back to `DEFAULT_SKIN`.
 const REMOVED_SKINS: &[&str] = &[
     "question-block", "mikan", "usagi", "kuma", "neko", "maru", "sankaku", "hoshi", "shikaku", "kokoro",
@@ -142,8 +143,10 @@ pub struct Settings {
     pub companion_scale: u32,
     /// v0.9.6: which of Visi's seven figures the Visi companion shows (Settings > Companion > Look).
     pub visi_figure: String,
-    /// Grok Bot 3D Studio mod for White & Black Grok Bot (Settings > Companion > 3D Mod).
+    /// Grok Bot 3D Studio mod for Grok Bot (Settings > Companion > 3D Mod).
     pub grokbot_mod: String,
+    /// Unified Grok Bot base hex color (#RRGGBB, Settings > Companion > Color).
+    pub grokbot_color: String,
     // v0.8.34: the "Say 'Grok'" wake word is gone. An old settings.json that still has
     // "wakeWord" loads fine: serde ignores keys the struct no longer has.
     /// When true, replies stay text. Nothing is spoken.
@@ -232,6 +235,7 @@ impl Default for Settings {
             companion_scale: 100,
             visi_figure: DEFAULT_VISI_FIGURE.into(),
             grokbot_mod: DEFAULT_GROKBOT_MOD.into(),
+            grokbot_color: DEFAULT_GROKBOT_COLOR.into(),
             muted: false,
             about_me: String::new(),
             voice_id: DEFAULT_VOICE.to_string(),
@@ -332,6 +336,25 @@ impl Settings {
         self.visi_figure = if VISI_FIGURES.contains(&figure.as_str()) { figure } else { DEFAULT_VISI_FIGURE.into() };
         let gmod = self.grokbot_mod.trim().to_ascii_lowercase();
         self.grokbot_mod = if GROKBOT_MODS.contains(&gmod.as_str()) { gmod } else { DEFAULT_GROKBOT_MOD.into() };
+        let gcol = self.grokbot_color.trim().to_ascii_uppercase();
+        let valid_hex = gcol.len() == 7 && gcol.starts_with('#') && gcol[1..].chars().all(|c| c.is_ascii_hexdigit());
+        self.grokbot_color = if valid_hex { gcol } else { DEFAULT_GROKBOT_COLOR.into() };
+        // Seamlessly migrate legacy coloured Grok Bot skins to unified grok-bot + matching colour.
+        let legacy_color = match self.skin.as_str() {
+            "grok-white" => Some("#F5F7FA"),
+            "grok-blue" => Some("#2563EB"),
+            "grok-green" => Some("#10B981"),
+            "grok-orange" => Some("#F97316"),
+            "grok-pink" => Some("#EC4899"),
+            "grok-purple" => Some("#7C3AED"),
+            _ => None,
+        };
+        if let Some(col) = legacy_color {
+            self.skin = "grok-bot".into();
+            if self.grokbot_color == DEFAULT_GROKBOT_COLOR {
+                self.grokbot_color = col.into();
+            }
+        }
         self.about_me = self.about_me.trim().chars().take(2000).collect();
         self.user_name = self.user_name.trim().chars().take(80).collect();
         self.talk_mode = if self.talk_mode.trim() == "toggle" {

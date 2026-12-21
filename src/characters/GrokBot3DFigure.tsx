@@ -1,7 +1,6 @@
 // 3D WebGL Grok Bot companion driven directly by @bible-strong/avatar-core!
 // Keeps 100% of OG Grok Bot's whimsical personality (look-around, blink, 360-degree spins,
-// squash-and-stretch, and state expressions) by syncing the 3D WebGL orb AND a pixel-locked
-// SVG eye overlay to the real AvatarEngine every frame.
+// squash-and-stretch, and state expressions) AND supports any custom base color.
 
 import { useEffect, useId, useRef, useState } from "react";
 import {
@@ -18,23 +17,33 @@ import {
 import { liveLevel } from "../voice";
 import { entryFor, type Character, type StateName } from "./registry";
 import {
+  DEFAULT_GROKBOT_COLOR,
   DEFAULT_GROKBOT_MOD,
+  GROKBOT_COLOR_PRESETS,
   GROKBOT_MODS,
   GROKBOT_MOD_META,
   GrokBot3DRenderer,
+  HIDDEN_GROKBOT_IDS,
   isGrokBotMod,
+  isLightColor,
   isModdableGrokBot,
+  normalizeGrokBotColor,
   renderGrokBot3DSnapshot,
   type GrokBot3DMod,
   type GrokBotMod,
 } from "./grokbot3d/renderer";
 
 export {
+  DEFAULT_GROKBOT_COLOR,
   DEFAULT_GROKBOT_MOD,
+  GROKBOT_COLOR_PRESETS,
   GROKBOT_MODS,
   GROKBOT_MOD_META,
+  HIDDEN_GROKBOT_IDS,
   isGrokBotMod,
+  isLightColor,
   isModdableGrokBot,
+  normalizeGrokBotColor,
   renderGrokBot3DSnapshot,
   type GrokBot3DMod,
   type GrokBotMod,
@@ -62,7 +71,7 @@ const AVATAR_STATE: Record<StateName, string> = {
   sitting: "idle",
 };
 
-// ---- the 3D mod chosen in Settings, shared with the companion on screen ----
+// ---- live 3D mod & base color chosen in Settings, shared across main companion + Desktop Crew ----
 let chosenMod: GrokBotMod = DEFAULT_GROKBOT_MOD;
 const modListeners = new Set<(mod: GrokBotMod) => void>();
 
@@ -89,30 +98,56 @@ export function useGrokBotMod(): GrokBotMod {
   return mod;
 }
 
-function eyeStyleFor(mod: GrokBot3DMod, isWhite: boolean): { fill: string; filter?: string; neonRing?: boolean } {
+let chosenColor: string = DEFAULT_GROKBOT_COLOR;
+const colorListeners = new Set<(hex: string) => void>();
+
+export function getGrokBotColor(): string {
+  return chosenColor;
+}
+
+export function setGrokBotColor(hex: string | undefined) {
+  const next = normalizeGrokBotColor(hex);
+  if (next === chosenColor) return;
+  chosenColor = next;
+  for (const listener of colorListeners) listener(next);
+}
+
+export function useGrokBotColor(): string {
+  const [color, setColor] = useState<string>(chosenColor);
+  useEffect(() => {
+    setColor(chosenColor);
+    colorListeners.add(setColor);
+    return () => {
+      colorListeners.delete(setColor);
+    };
+  }, []);
+  return color;
+}
+
+function eyeStyleFor(mod: GrokBot3DMod, isLight: boolean): { fill: string; filter?: string; neonRing?: boolean } {
   if (mod === "hologram") {
-    return { fill: isWhite ? "#063a52" : "#cdfcff", filter: "drop-shadow(0 0 3px rgba(45, 240, 255, 0.7))" };
+    return { fill: isLight ? "#063a52" : "#d4fcff", filter: "drop-shadow(0 0 3px rgba(45, 240, 255, 0.72))" };
   }
   if (mod === "neon") {
     return {
-      fill: isWhite ? "#0e0e0e" : "#ffffff",
-      filter: isWhite ? undefined : "drop-shadow(0 0 2.5px rgba(255, 255, 255, 0.55))",
+      fill: isLight ? "#111318" : "#ffffff",
+      filter: isLight ? undefined : "drop-shadow(0 0 2.5px rgba(255, 255, 255, 0.55))",
       neonRing: true,
     };
   }
   if (mod === "glass") {
     return {
-      fill: isWhite ? "#0e0e0e" : "#ffffff",
-      filter: isWhite ? "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.25))" : "drop-shadow(0 0 3px rgba(130, 210, 255, 0.55))",
+      fill: isLight ? "#111318" : "#ffffff",
+      filter: isLight ? "drop-shadow(0 1px 2px rgba(0, 0, 0, 0.25))" : "drop-shadow(0 0 3px rgba(130, 210, 255, 0.55))",
     };
   }
   if (mod === "disco") {
     return {
-      fill: isWhite ? "#0c0c10" : "#ffffff",
-      filter: isWhite ? "drop-shadow(0 0 2px rgba(255, 255, 255, 0.8))" : "drop-shadow(0 0 2.5px rgba(0, 0, 0, 0.85))",
+      fill: isLight ? "#0d0e14" : "#ffffff",
+      filter: isLight ? "drop-shadow(0 0 2px rgba(255, 255, 255, 0.85))" : "drop-shadow(0 0 2.5px rgba(0, 0, 0, 0.88))",
     };
   }
-  return { fill: isWhite ? "#0e0e0e" : "#ffffff" };
+  return { fill: isLight ? "#111318" : "#ffffff" };
 }
 
 export function GrokBot3DFigure({
@@ -129,6 +164,8 @@ export function GrokBot3DFigure({
   error: boolean;
 }) {
   const clipId = useId();
+  const baseColor = useGrokBotColor();
+  const isLight = isLightColor(baseColor);
   const canvasRef = useRef<HTMLCanvasElement>(null);
   const rendererRef = useRef<GrokBot3DRenderer | null>(null);
   const engineRef = useRef<AvatarEngine | null>(null);
@@ -141,10 +178,11 @@ export function GrokBot3DFigure({
   const prevStateRef = useRef<StateName>(state);
   const errorRef = useRef<boolean>(error);
   const modRef = useRef<GrokBot3DMod>(mod);
-  const isWhite = character.id === "grok-white";
+  const colorRef = useRef<string>(baseColor);
 
   modRef.current = mod;
   errorRef.current = error;
+  colorRef.current = baseColor;
 
   const targetState = (s: StateName, failed: boolean, before: StateName) => {
     if (failed) return "failed";
@@ -213,8 +251,6 @@ export function GrokBot3DFigure({
       const errTarget = errorRef.current ? 1 : 0;
       smoothError += (errTarget - smoothError) * Math.min(1, Math.max(dt, 0.016) * 10);
 
-      // Map AvatarEngine's 2D affine transform [a, b, c, d, e, f] (in -150..150 viewBox, R=120)
-      // directly into WebGL normalized space so orb + eyes move, bounce, squash & zoom together.
       const [a, b, c, d, tx, ty] = rf.transform;
       const offsetX = (tx / 120) * SPHERE_R;
       const offsetY = -(ty / 120) * SPHERE_R;
@@ -223,7 +259,7 @@ export function GrokBot3DFigure({
       renderer.draw({
         time: elapsed,
         mod: modRef.current,
-        isWhite,
+        baseColor: colorRef.current,
         offsetX,
         offsetY,
         scaleX: a,
@@ -236,7 +272,6 @@ export function GrokBot3DFigure({
         drawEyes: false,
       });
 
-      // Update pixel-locked SVG eye overlay with real AvatarEngine paths (blinks, look-around, spins!).
       if (bodyGroupRef.current) {
         bodyGroupRef.current.setAttribute("transform", `matrix(${a} ${b} ${c} ${d} ${tx} ${ty})`);
       }
@@ -270,12 +305,11 @@ export function GrokBot3DFigure({
     return () => {
       window.cancelAnimationFrame(raf);
     };
-  }, [running, isWhite, mod, state]);
+  }, [running, baseColor, mod, state]);
 
-  // Per-mod eye overlay scale & offset so Planet/Particles/Ghost match their exact sphere radii.
   const overlayScale = mod === "planet" ? 0.86 : mod === "particles" ? 0.88 : mod === "ghost" ? 0.92 : 1;
   const overlayShiftY = mod === "ghost" ? -4.68 : 0;
-  const eyeStyle = eyeStyleFor(mod, isWhite);
+  const eyeStyle = eyeStyleFor(mod, isLight);
 
   return (
     <div
@@ -319,7 +353,7 @@ export function GrokBot3DFigure({
                 stroke="#ff28cc"
                 strokeWidth={8}
                 strokeLinejoin="round"
-                opacity={0.78}
+                opacity={0.82}
               />
             )}
             <path ref={rightEyeRef} />

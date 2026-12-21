@@ -15,11 +15,16 @@ import { DesktopCrew } from "./DesktopCrew";
 import { DEFAULT_VISI_FIGURE, isVisiFigure, VISI_FEELINGS, VISI_FIGURES, setVisiFigure, visiPlay } from "./characters/VisiFigure";
 import {
   DEFAULT_GROKBOT_MOD,
+  GROKBOT_COLOR_PRESETS,
   GROKBOT_MODS,
   GROKBOT_MOD_META,
+  HIDDEN_GROKBOT_IDS,
   isGrokBotMod,
+  isLightColor,
   isModdableGrokBot,
+  normalizeGrokBotColor,
   renderGrokBot3DSnapshot,
+  setGrokBotColor,
   setGrokBotMod,
   type GrokBotMod,
 } from "./characters/GrokBot3DFigure";
@@ -281,6 +286,8 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
   const selectedCharacter = characterById(settings.skin || DEFAULT_CHARACTER);
   const visiLook = isVisiFigure(settings.visiFigure) ? settings.visiFigure : DEFAULT_VISI_FIGURE;
   const grokbotMod: GrokBotMod = isGrokBotMod(settings.grokbotMod) ? settings.grokbotMod : DEFAULT_GROKBOT_MOD;
+  const grokbotColor = normalizeGrokBotColor(settings.grokbotColor);
+  const pickerCharacters = CHARACTERS.filter((c) => !HIDDEN_GROKBOT_IDS.has(c.id));
   return (
     <form className="settings settings-shell" onSubmit={onSave}>
       <nav className="settings-nav" aria-label="Settings sections">
@@ -374,11 +381,11 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                 <legend className="set-label">Character</legend>
                 <p className="set-hint">Who sits on your desktop.</p>
                 <div className="companion-hero" aria-hidden="true">
-                  <CharacterPreview character={selectedCharacter} size={104} visiFigure={visiLook} grokbotMod={grokbotMod} />
+                  <CharacterPreview character={selectedCharacter} size={104} visiFigure={visiLook} grokbotMod={grokbotMod} grokbotColor={grokbotColor} />
                   <div className="companion-hero-name">{selectedCharacter.name}</div>
                 </div>
                 <div role="radiogroup" aria-label="Character" className="companion-tiles">
-                  {CHARACTERS.map((character) => (
+                  {pickerCharacters.map((character) => (
                     <label key={character.id} className="companion-tile" title={character.name}>
                       <input
                         type="radio"
@@ -388,7 +395,7 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                         checked={selectedCharacter.id === character.id}
                         onChange={() => patch({ skin: character.id })}
                       />
-                      <CharacterPreview character={character} size={52} visiFigure={visiLook} grokbotMod={grokbotMod} />
+                      <CharacterPreview character={character} size={52} visiFigure={visiLook} grokbotMod={grokbotMod} grokbotColor={grokbotColor} />
                     </label>
                   ))}
                 </div>
@@ -396,12 +403,58 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
               <DesktopCrew selected={selectedCharacter.id} />
               {isModdableGrokBot(selectedCharacter.id) && (
                 <fieldset className="character-picker">
+                  <legend className="set-label">Color</legend>
+                  <p className="set-hint">Applies to Default Grok Bot and every 3D mod. Eyes adjust contrast automatically.</p>
+                  <div role="radiogroup" aria-label="Grok Bot color" className="grokbot-color-row">
+                    {GROKBOT_COLOR_PRESETS.map((preset) => {
+                      const active = grokbotColor === preset.hex.toUpperCase();
+                      return (
+                        <label
+                          key={preset.hex}
+                          className={active ? "grokbot-color-swatch is-active" : "grokbot-color-swatch"}
+                          title={preset.name}
+                          style={{ backgroundColor: preset.hex }}
+                        >
+                          <input
+                            type="radio"
+                            name="grokbot-color"
+                            value={preset.hex}
+                            aria-label={preset.name}
+                            checked={active}
+                            onChange={() => {
+                              setGrokBotColor(preset.hex);
+                              patch({ grokbotColor: preset.hex });
+                              void saveSettings({ ...settings, grokbotColor: preset.hex }).then(onSaved).catch(() => undefined);
+                            }}
+                          />
+                        </label>
+                      );
+                    })}
+                    <label className="grokbot-color-custom" title="Custom color">
+                      <input
+                        type="color"
+                        aria-label="Custom Grok Bot color"
+                        value={grokbotColor}
+                        onChange={(e) => {
+                          const hex = normalizeGrokBotColor(e.target.value);
+                          setGrokBotColor(hex);
+                          patch({ grokbotColor: hex });
+                          void saveSettings({ ...settings, grokbotColor: hex }).then(onSaved).catch(() => undefined);
+                        }}
+                      />
+                      <span aria-hidden="true">+</span>
+                    </label>
+                  </div>
+                </fieldset>
+              )}
+              {isModdableGrokBot(selectedCharacter.id) && (
+                <fieldset className="character-picker">
                   <legend className="set-label">3D Mod</legend>
-                  <p className="set-hint">Customise {selectedCharacter.name} with a 3D Studio style. Adapts automatically to White and Black Grok Bot.</p>
+                  <p className="set-hint">Customise Grok Bot with a 3D Studio style. Adapts live to your chosen color.</p>
                   <div role="radiogroup" aria-label="Grok Bot 3D mod" className="grokbot-mod-grid">
                     {GROKBOT_MODS.map((mod) => {
-                      const isWhite = selectedCharacter.id === "grok-white";
-                      const thumb = mod === "default" ? null : renderGrokBot3DSnapshot(mod, isWhite, 72);
+                      const light = isLightColor(grokbotColor);
+                      const thumb = mod === "default" ? null : renderGrokBot3DSnapshot(mod, grokbotColor, 72);
                       return (
                         <label key={mod} className="grokbot-mod-option" title={GROKBOT_MOD_META[mod].hint}>
                           <input
@@ -419,7 +472,10 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                             {thumb ? (
                               <img src={thumb} alt="" draggable={false} />
                             ) : (
-                              <span className={isWhite ? "grokbot-mod-default-orb is-white" : "grokbot-mod-default-orb"} />
+                              <span
+                                className={light ? "grokbot-mod-default-orb is-white" : "grokbot-mod-default-orb"}
+                                style={{ backgroundColor: grokbotColor }}
+                              />
                             )}
                           </span>
                           <span className="character-name">{GROKBOT_MOD_META[mod].label}</span>

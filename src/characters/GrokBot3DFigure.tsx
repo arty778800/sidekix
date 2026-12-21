@@ -33,8 +33,8 @@ export {
 const WINDOW = 192;
 const FOOT = 158;
 /** Drawn canvas square in CSS px; sphere bottom sits at footY = 0.83 so it rests cleanly on FOOT. */
-const SIZE = 148;
-const FOOT_Y = 0.83;
+const SIZE = 156;
+const FOOT_Y = 0.8277;
 
 // ---- the 3D mod chosen in Settings, shared with the companion on screen ----
 let chosenMod: GrokBotMod = DEFAULT_GROKBOT_MOD;
@@ -131,10 +131,10 @@ export function GrokBot3DFigure({
     let elapsed = 0;
     let smoothVoice = 0;
     let smoothError = errorRef.current ? 1 : 0;
-    let lookX = 0.08;
-    let lookY = 0.02;
-    let targetLookX = 0.08;
-    let targetLookY = 0.02;
+    let lookX = 0.0;
+    let lookY = 0.0;
+    let targetLookX = 0.0;
+    let targetLookY = 0.0;
     let nextLookAt = lastTs + 2400;
     let nextBlinkAt = lastTs + 2600 + Math.random() * 2400;
     let blinkStart = -1;
@@ -175,8 +175,8 @@ export function GrokBot3DFigure({
         targetLookX = Math.sin(elapsed * 22.0) * 0.14;
         targetLookY = -0.06;
       } else if (now >= nextLookAt) {
-        targetLookX = (Math.random() - 0.5) * 0.34;
-        targetLookY = (Math.random() - 0.45) * 0.16;
+        targetLookX = (Math.random() - 0.5) * 0.20;
+        targetLookY = (Math.random() - 0.5) * 0.10;
         nextLookAt = now + 2200 + Math.random() * 2800;
       }
       lookX += (targetLookX - lookX) * Math.min(1, dt * 5.5);

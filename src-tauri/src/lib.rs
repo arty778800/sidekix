@@ -18,6 +18,7 @@ mod clickpath;
 #[cfg(target_os = "windows")]
 mod dropfix;
 mod engage;
+mod fast_open;
 mod files;
 mod fullscreen;
 mod help;
@@ -167,6 +168,33 @@ pub fn run() {
                 layout::set_zoom_pct(saved.companion_scale);
                 layout::set_panel_size(saved.panel_width as f64, saved.panel_height as f64);
                 layout::set_preferred_panel(saved.panel_width as f64, saved.panel_height as f64);
+            }
+            // SuperGrok CLI speed-up: pre-warm the subscription CLI session in the background
+            // (initialize + session/new) so the first prompt skips the cold start. Never delays launch.
+            {
+                let handle = app.handle().clone();
+                tauri::async_runtime::spawn(async move {
+                    tokio::time::sleep(Duration::from_millis(1500)).await;
+                    let Ok(saved) = settings::load(&handle) else { return };
+                    let saved = saved.normalized();
+                    if !saved.subscription_cli_enabled {
+                        return;
+                    }
+                    let cli_route = saved.effective_provider_mode() == settings::PROVIDER_SUBSCRIPTION_CLI
+                        || saved.companion_provider_overrides.values().any(|v| {
+                            let v = v.trim().to_ascii_lowercase();
+                            v == settings::PROVIDER_SUBSCRIPTION_CLI
+                                || crate::acp_cli::ProviderFlavor::from_id(&v).is_some()
+                        });
+                    if !cli_route {
+                        return;
+                    }
+                    let host = tools::AppHost { app: handle.clone(), request_id: 0 };
+                    match acp_cli::prewarm(&host, &saved).await {
+                        Ok(()) => eprintln!("sidekix: pre-warmed subscription CLI session"),
+                        Err(err) => eprintln!("sidekix: CLI pre-warm skipped: {}", err.message),
+                    }
+                });
             }
             app.manage(media::MediaCtl::start(app.handle().clone()));
             // v0.8.26: MCP connectors. Status changes refresh Settings > Connectors; enabled

@@ -180,7 +180,8 @@ impl WarmSession {
 /// Phase 2: per-provider warm session pool. Each `(flavor, resolved binary, args)`
 /// key keeps its own warm process, so switching providers — or two Desktop Crew
 /// companions on different providers — never kills each other's sessions.
-type PoolKey = (ProviderFlavor, PathBuf, Vec<String>);
+/// (flavor, binary, launch args, Grok reasoning-effort profile or "" for other flavors).
+type PoolKey = (ProviderFlavor, PathBuf, Vec<String>, String);
 
 struct PoolEntry {
     session: Arc<TokioMutex<WarmSession>>,
@@ -285,14 +286,11 @@ impl WarmAcpManager {
 
     /// Execute one chat turn over a warm (or freshly started) session for the
     /// flavor selected by `settings.cli_provider`.
-    pub async fn ask(
+    async fn ensure_session(
         self: &Arc<Self>,
         host: &dyn Host,
         settings: &Settings,
-        history: &[Outgoing],
-        research: bool,
-        context: &[ContextFile],
-    ) -> Result<(), CliError> {
+    ) -> Result<(PoolKey, Arc<TokioMutex<WarmSession>>), CliError> {
         let flavor = ProviderFlavor::from_id(&settings.cli_provider).unwrap_or(ProviderFlavor::Grok);
         let label = flavor.label();
         let Some(binary_path) = resolve_flavor_binary(flavor, settings) else {
@@ -310,11 +308,12 @@ impl WarmAcpManager {
             ));
         };
         let launch_args = flavor_args(flavor, &settings.cli_custom_args);
+        let effort = effort_profile(flavor, settings);
 
         let cwd = host.workspace();
         let _ = std::fs::create_dir_all(&cwd);
         let idle_timeout = Duration::from_secs(settings.cli_idle_timeout_secs.clamp(30, 86_400));
-        let key: PoolKey = (flavor, binary_path.clone(), launch_args.clone());
+        let key: PoolKey = (flavor, binary_path.clone(), launch_args.clone(), effort.clone());
 
         let entry_session = {
             let mut pool = self.pool.lock().await;
@@ -336,7 +335,7 @@ impl WarmAcpManager {
             if !pool.contains_key(&key) {
                 host.status(&format!("Starting {label} session…"));
                 let spawned =
-                    spawn_and_initialize(flavor, &launch_args, &binary_path, &cwd, idle_timeout, host)
+                    spawn_and_initialize(flavor, &launch_args, &binary_path, &cwd, idle_timeout, host, &effort)
                         .await?;
                 let meta = WarmMeta {
                     pid: spawned.pid,
@@ -358,6 +357,18 @@ impl WarmAcpManager {
             }
             session
         };
+        Ok((key, entry_session))
+    }
+
+    pub async fn ask(
+        self: &Arc<Self>,
+        host: &dyn Host,
+        settings: &Settings,
+        history: &[Outgoing],
+        research: bool,
+        context: &[ContextFile],
+    ) -> Result<(), CliError> {
+        let (key, entry_session) = self.ensure_session(host, settings).await?;
 
         let mut sess_guard = entry_session.lock().await;
         let sess = &mut *sess_guard;
@@ -777,6 +788,7 @@ async fn spawn_and_initialize(
     cwd: &Path,
     idle_timeout: Duration,
     host: &dyn Host,
+    effort: &str,
 ) -> Result<WarmSession, CliError> {
     let mut cmd = Command::new(binary_path);
     cmd.args(launch_args);
@@ -981,7 +993,67 @@ async fn spawn_and_initialize(
         "acp_cli: warm session ready (pid={:?}, session={})",
         sess.pid, sess.session_id
     ));
+    if flavor == ProviderFlavor::Grok && !effort.is_empty() {
+        apply_grok_speed_profile(&mut sess, effort).await;
+    }
     Ok(sess)
+}
+
+/// The Grok reasoning-effort profile for the pool key ("" for non-Grok flavors).
+pub fn effort_profile(flavor: ProviderFlavor, settings: &Settings) -> String {
+    if flavor != ProviderFlavor::Grok {
+        return String::new();
+    }
+    match settings.cli_reasoning_effort.trim().to_ascii_lowercase().as_str() {
+        "medium" => "medium".into(),
+        "high" => "high".into(),
+        "xhigh" => "xhigh".into(),
+        _ => "low".into(),
+    }
+}
+
+/// Speed-up: the stdio Grok agent ignores the --reasoning-effort flag and starts at "high".
+/// Set the session's reasoning effort (and Grok's "fast" mode for the low/Fast profile) over
+/// ACP instead. Best effort: any failure leaves the CLI defaults and the session still works.
+async fn apply_grok_speed_profile(sess: &mut WarmSession, effort: &str) {
+    let fast = effort == "low";
+    for (config_id, value) in [("reasoning_effort", effort), ("fast", if fast { "true" } else { "false" })] {
+        let id = sess.next_id();
+        let req = json!({
+            "jsonrpc": "2.0",
+            "id": id,
+            "method": "session/set_config_option",
+            "params": {
+                "sessionId": sess.session_id,
+                "configId": config_id,
+                "value": value,
+            }
+        });
+        if sess.send_json(&req).await.is_err() {
+            return;
+        }
+        let _ = read_until_response(sess, id, STARTUP_TIMEOUT, None).await;
+    }
+}
+
+/// Startup pre-warm: start (initialize + session/new) the warm session for the CLI flavor
+/// Sidekix would route chat to, so the first prompt skips the cold start. Uses the same
+/// pool key as a real turn, so the first prompt reuses this process.
+pub async fn prewarm(host: &dyn Host, settings: &Settings) -> Result<(), CliError> {
+    let flavor = ProviderFlavor::from_id(&settings.cli_provider).unwrap_or(ProviderFlavor::Grok);
+    if resolve_flavor_binary(flavor, settings).is_none() {
+        return Err(CliError::pre_output(
+            FallbackReason::BinaryMissing,
+            format!("prewarm: {} binary not found", flavor.label()),
+        ));
+    }
+    let _ = flavor;
+    let (_key, session) = global_manager().ensure_session(host, settings).await?;
+    // Mark it freshly used so the idle reaper counts from now.
+    if let Ok(mut sess) = session.try_lock() {
+        sess.last_used = Instant::now();
+    }
+    Ok(())
 }
 
 async fn run_prompt_turn(

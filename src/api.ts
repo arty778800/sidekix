@@ -83,6 +83,8 @@ export interface Settings {
   cliProviderPaths?: Record<string, string>;
   /** Phase 2: extra arguments for a custom ACP binary. */
   cliCustomArgs?: string;
+  /** SuperGrok CLI speed: "low" (default, Fast) | "medium" | "high". */
+  cliReasoningEffort?: "low" | "medium" | "high" | "xhigh";
   /** Phase 2: per Desktop Crew companion provider overrides keyed by buddy id. */
   companionProviderOverrides?: Record<string, string>;
   /** v0.9.5: window melding and stacking (default on; Linux needs X11). */

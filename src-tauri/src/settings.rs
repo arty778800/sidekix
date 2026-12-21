@@ -26,6 +26,7 @@ pub const PROVIDER_SUBSCRIPTION_CLI: &str = "subscription_cli";
 pub const PROVIDER_LOCAL: &str = "local";
 pub const DEFAULT_CLI_PROVIDER: &str = "grok";
 pub const DEFAULT_CLI_IDLE_TIMEOUT_SECS: u64 = 900;
+pub const DEFAULT_CLI_REASONING_EFFORT: &str = "low";
 
 /// OpenAI-compatible endpoint. The base URL is fixed so the API key
 /// can only be sent to xAI, not to whatever host a text field might hold.
@@ -235,6 +236,11 @@ pub struct Settings {
     /// Phase 2: per Desktop Crew companion provider overrides keyed by buddy id. Missing = inherit global.
     #[serde(default)]
     pub companion_provider_overrides: std::collections::HashMap<String, String>,
+    /// SuperGrok CLI speed: reasoning effort for the warm Grok CLI session
+    /// ("low" default = Fast, "medium", "high", "xhigh"). Applied over ACP after session/new,
+    /// because the grok agent --reasoning-effort flag has no effect on the stdio agent.
+    #[serde(default = "default_cli_reasoning_effort")]
+    pub cli_reasoning_effort: String,
     /// v0.9.5: window melding and stacking (Linux: only on X11). On by default.
     #[serde(default = "yes")]
     pub window_meld: bool,
@@ -250,6 +256,10 @@ fn default_provider_mode() -> String {
 
 fn default_cli_provider() -> String {
     DEFAULT_CLI_PROVIDER.into()
+}
+
+fn default_cli_reasoning_effort() -> String {
+    DEFAULT_CLI_REASONING_EFFORT.into()
 }
 
 fn default_cli_idle_timeout_secs() -> u64 {
@@ -312,6 +322,7 @@ impl Default for Settings {
             cli_provider_paths: std::collections::HashMap::new(),
             cli_custom_args: String::new(),
             companion_provider_overrides: std::collections::HashMap::new(),
+            cli_reasoning_effort: default_cli_reasoning_effort(),
             window_meld: true,
         }
     }
@@ -444,6 +455,12 @@ impl Settings {
             })
             .collect();
         self.cli_idle_timeout_secs = self.cli_idle_timeout_secs.clamp(30, 86_400);
+        let effort = self.cli_reasoning_effort.trim().to_ascii_lowercase();
+        self.cli_reasoning_effort = match effort.as_str() {
+            "medium" | "high" | "xhigh" => effort,
+            "deeper" | "deep" => "high".into(),
+            _ => "low".into(),
+        };
         let model = self.model.trim();
         self.model = if model.is_empty() {
             DEFAULT_MODEL.to_string()

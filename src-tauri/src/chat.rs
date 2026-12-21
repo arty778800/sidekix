@@ -13,7 +13,7 @@ use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use std::time::Duration;
-use tauri::{AppHandle, Emitter};
+use tauri::{AppHandle, Emitter, Manager};
 
 use crate::settings::{self, CHAT_URL, DEFAULT_MODEL, Settings};
 
@@ -333,6 +333,46 @@ pub async fn ask_grok(
         }
     }
     let history = sanitize(messages)?;
+    // SuperGrok CLI speed-up: simple one-shot "open a website / app" requests are done
+    // natively right away instead of waiting on the CLI agent's reasoning and tool search.
+    if subscription_cli && !research {
+        let no_attachments = context.as_ref().map(|c| c.is_empty()).unwrap_or(true)
+            && history.last().map(|m| m.image.is_none()).unwrap_or(false);
+        if no_attachments {
+            if let Some(last) = history.last() {
+                if let Some(hit) = crate::fast_open::match_fast_open(&last.text, &crate::fast_open::installed_app_exact) {
+                    let perms = app
+                        .path()
+                        .app_config_dir()
+                        .map(|dir| crate::perms::load_permissions(dir.as_path()))
+                        .ok();
+                    let tool = match &hit {
+                        crate::fast_open::FastOpen::Url(_) => "open_url",
+                        crate::fast_open::FastOpen::App(_) => "open_app",
+                    };
+                    let allowed = perms.map(|p| !p.tool_off(tool)).unwrap_or(true);
+                    if allowed {
+                        let opened = match &hit {
+                            crate::fast_open::FastOpen::Url(url) => {
+                                crate::apps::open_url(url).map(|_| format!("Opened {url}."))
+                            }
+                            crate::fast_open::FastOpen::App(name) => {
+                                crate::apps::open_app(name).map(|_| format!("Opened {name}."))
+                            }
+                        };
+                        if let Ok(reply) = opened {
+                            emit_provider_mode(&app, request_id, settings::PROVIDER_SUBSCRIPTION_CLI, None);
+                            let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: reply });
+                            if let Ok(mut map) = EMIT_CONTEXT.lock() {
+                                map.remove(&request_id);
+                            }
+                            return Ok(());
+                        }
+                    }
+                }
+            }
+        }
+    }
     let task_id = request_id.to_string();
     if let Some(last) = history.iter().rev().find(|m| m.role == "user") {
         crate::task_perms::on_user_message(&app, &last.text, &task_id);

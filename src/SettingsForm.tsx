@@ -577,6 +577,40 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                     </button>
                   </div>
                   {cliMessage && <p className="set-hint">{cliMessage}</p>}
+                  {selectedCliFlavor === "grok" && (
+                    <div className="cli-provider-picker" role="radiogroup" aria-label="SuperGrok CLI speed">
+                      <span className="set-label">SuperGrok CLI speed</span>
+                      <div className="cli-speed-grid">
+                        {(
+                          [
+                            { id: "low", name: "Fast", sub: "Low reasoning" },
+                            { id: "medium", name: "Balanced", sub: "Medium reasoning" },
+                            { id: "high", name: "Deeper", sub: "High reasoning" },
+                          ] as const
+                        ).map((opt) => {
+                          const current = settings.cliReasoningEffort ?? "low";
+                          const active = current === opt.id || (opt.id === "high" && current === "xhigh");
+                          return (
+                            <button
+                              key={opt.id}
+                              type="button"
+                              role="radio"
+                              aria-checked={active}
+                              className={"cli-provider-chip" + (active ? " is-active" : "")}
+                              onClick={() => patch({ cliReasoningEffort: opt.id })}
+                            >
+                              <span className="cli-provider-name">{opt.name}</span>
+                              <span className="cli-provider-badge">{opt.sub}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                      <p className="set-hint">
+                        Fast is the default and answers quickest. Balanced and Deeper think longer for harder tasks.
+                        Changing this starts a fresh warm session.
+                      </p>
+                    </div>
+                  )}
                   <SettingSwitch
                     id="cli-fallback-api"
                     checked={settings.cliFallbackToApi !== false}

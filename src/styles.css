@@ -5245,6 +5245,12 @@ html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
   grid-template-columns: repeat(5, minmax(0, 1fr));
   gap: 6px;
 }
+.cli-speed-grid {
+  display: grid;
+  grid-template-columns: repeat(3, minmax(0, 1fr));
+  gap: 6px;
+  margin-top: 4px;
+}
 .cli-provider-chip {
   display: flex;
   flex-direction: column;

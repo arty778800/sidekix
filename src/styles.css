@@ -5450,3 +5450,24 @@ html.is-pop-closing .orb-panel .orb-panel-content {
   html.is-pop-opening .orb-panel .orb-panel-content > *,
   html.is-pop-closing .orb-panel .orb-panel-content { animation: none !important; }
 }
+
+/* ---- WebGL awe border canvas (SpectrumBorder.tsx) ---- */
+.spectrum-border.webgl-border {
+  position: absolute;
+  inset: 0;
+  overflow: hidden;
+  border-radius: inherit;
+  pointer-events: none;
+  opacity: 1;
+  transition: none;
+  contain: layout style paint;
+}
+.spectrum-border.webgl-border .bb-canvas {
+  position: absolute;
+  inset: 0;
+  width: 100%;
+  height: 100%;
+  display: block;
+  pointer-events: none;
+  border-radius: inherit;
+}

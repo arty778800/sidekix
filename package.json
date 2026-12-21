@@ -1,7 +1,7 @@
 {
   "name": "sidekix",
   "private": true,
-  "version": "0.9.5+5",
+  "version": "0.9.6",
   "description": "A living desktop companion for Windows: hold Right Shift to talk to Grok.",
   "author": "arty778800",
   "license": "UNLICENSED",

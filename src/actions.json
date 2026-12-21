@@ -278,6 +278,28 @@
     ]
   },
   {
+    "id": "spawn-sidekick",
+    "label": "Spawn sidekick",
+    "icon": "SparklesIcon",
+    "category": "Companion",
+    "native": "spawn-sidekick",
+    "keywords": "spawn add new companion crew desktop sidekick buddy",
+    "phrases": [
+      "^(?:spawn|add) (?:a |another |one more |new )?(?:sidekick|companion|buddy)(?: to the (?:desktop|crew))?$"
+    ]
+  },
+  {
+    "id": "dismiss-sidekick",
+    "label": "Dismiss sidekick",
+    "icon": "Delete02Icon",
+    "category": "Companion",
+    "native": "dismiss-sidekick",
+    "keywords": "dismiss remove close companion crew desktop sidekick buddy subtract",
+    "phrases": [
+      "^(?:dismiss|remove) (?:a |the |that |last )?(?:sidekick|companion|buddy)$"
+    ]
+  },
+  {
     "id": "palette",
     "label": "Command palette",
     "icon": "CommandIcon",

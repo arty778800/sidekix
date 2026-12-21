@@ -3,9 +3,6 @@
 // All designs here are original art owned by arty778800 (Tama since v0.8.31, Ditto and Droid since v0.8.35, Art since v0.9.0).
 import { ellipsoid as E, smin, tilted } from "./sdf";
 import type { Vec3 } from "./math";
-import { DITTO } from "./ditto";
-import { DROID } from "./droid";
-import { ART } from "./art";
 
 /** How a companion is shaded: satin celestial spirit (Art), 56 fur shells (Tama), translucent gummy gel (Ditto), or a satin ceramic bot (Droid). */
 export type MaterialStyle = "fur" | "gel" | "bot" | "spirit";
@@ -32,7 +29,6 @@ export interface CharacterDef {
 }
 
 export const CHARACTERS: CharacterDef[] = [
-  ART,
   {
     id: "tama",
     name: "Tama",
@@ -61,8 +57,6 @@ export const CHARACTERS: CharacterDef[] = [
     patch: 1,
     colors: { fur: "#4f9dff", tips: "#d6e9ff", blush: "#ff8fa3", eyes: "#0b1020", patch: "#f4f9ff" },
   },
-  DITTO,
-  DROID,
 ];
 
 export const CHARACTER_IDS = CHARACTERS.map((c) => c.id);

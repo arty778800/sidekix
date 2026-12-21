@@ -372,6 +372,7 @@ pub fn run() {
             tip::tip_current,
             tip::tip_hide,
             tip::tip_place,
+            stats::app_version,
             latch::latch_probe,
             latch::latch_preview_off,
             latch::latch_attach,
@@ -382,6 +383,8 @@ pub fn run() {
             latch::latch_read,
             latch::meld_current,
             buddies::buddy_spawn,
+            buddies::buddy_spawn_next,
+            buddies::buddy_dismiss_one,
             buddies::buddy_spawn_many,
             buddies::buddy_list,
             buddies::buddy_self,
@@ -548,6 +551,22 @@ fn run_hotkey(app: &tauri::AppHandle, id: &str, pressed: bool) {
                     Ok(None) => notify(&app, "Sidekix", "Highlight some text first, then press the shortcut."),
                     Err(err) => notify(&app, "Sidekix", &err),
                 });
+            }
+        }
+        // Desktop crew shortcuts run in Rust, so they work whichever chat is active.
+        Some("spawn-sidekick") => {
+            if pressed {
+                let app = app.clone();
+                tauri::async_runtime::spawn(async move {
+                    if let Err(err) = buddies::spawn_next(app).await {
+                        eprintln!("Sidekix: {err}");
+                    }
+                });
+            }
+        }
+        Some("dismiss-sidekick") => {
+            if pressed {
+                buddies::dismiss_one(app);
             }
         }
         _ => {

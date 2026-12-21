@@ -14,12 +14,36 @@ use tauri::{AppHandle, Emitter, Manager, PhysicalPosition, PhysicalSize, Webview
 #[derive(Default)]
 pub struct TipState {
     lines: Mutex<Option<Vec<String>>>,
+    /// Label of the sidekick window (main or a spawned buddy-*) that last showed the tip.
+    anchor: Mutex<Option<String>>,
 }
 
 /// Sidekix center and body radius inside the 192 px orb window, in CSS px. Matches layout.rs.
 const ORB_CENTER: f64 = 96.0;
 const ORB_RADIUS: f64 = 66.0;
 const GAP: f64 = 4.0;
+
+/// The sidekick a tip belongs beside: the calling window when it is the main orb or a spawned
+/// sidekick, otherwise the main orb.
+fn anchor_label(caller: &str) -> String {
+    if caller == "main" || caller.starts_with("buddy-") {
+        caller.to_string()
+    } else {
+        "main".to_string()
+    }
+}
+
+fn anchor_window(app: &AppHandle, state: &TipState) -> Result<WebviewWindow, String> {
+    let label = state.anchor.lock().expect("tip").clone();
+    if let Some(label) = label {
+        if let Some(window) = app.get_webview_window(&label) {
+            if window.is_visible().unwrap_or(false) {
+                return Ok(window);
+            }
+        }
+    }
+    app.get_webview_window("main").ok_or("No orb window.".to_string())
+}
 
 fn ensure(app: &AppHandle) -> Result<WebviewWindow, String> {
     if let Some(window) = app.get_webview_window("tip") {
@@ -45,8 +69,9 @@ fn ensure(app: &AppHandle) -> Result<WebviewWindow, String> {
 
 /// Async so that creating the window never blocks the main thread (a Windows deadlock).
 #[tauri::command]
-pub async fn tip_show(app: AppHandle, state: tauri::State<'_, TipState>, lines: Vec<String>) -> Result<(), String> {
+pub async fn tip_show(app: AppHandle, window: WebviewWindow, state: tauri::State<'_, TipState>, lines: Vec<String>) -> Result<(), String> {
     *state.lines.lock().expect("tip") = Some(lines.clone());
+    *state.anchor.lock().expect("tip") = Some(anchor_label(window.label()));
     let existed = app.get_webview_window("tip").is_some();
     ensure(&app)?;
     if existed {
@@ -75,12 +100,12 @@ pub fn tip_place(app: AppHandle, state: tauri::State<'_, TipState>, width: f64, 
     if state.lines.lock().expect("tip").is_none() {
         return Ok(());
     }
-    let main = app.get_webview_window("main").ok_or("No orb window.")?;
+    let main = anchor_window(&app, state.inner())?;
     let tip = app.get_webview_window("tip").ok_or("No tip window.")?;
     if !main.is_visible().unwrap_or(false) {
         return Ok(());
     }
-    let (x, y, w, h) = beside_orb(&app, width, height)?;
+    let (x, y, w, h) = beside_window(main, width, height)?;
     let _ = tip.set_size(PhysicalSize::new(w, h));
     let _ = tip.set_position(PhysicalPosition::new(x, y));
     let _ = tip.show();
@@ -88,10 +113,17 @@ pub fn tip_place(app: AppHandle, state: tauri::State<'_, TipState>, width: f64, 
     Ok(())
 }
 
-/// Where a bubble of `width` x `height` CSS px goes beside the orb: right of it, flipping left
-/// near the edge, above or below when neither fits, always inside the work area. Physical px.
+/// Like the placement below, but always beside the main orb (used by the help offer).
 pub fn beside_orb(app: &AppHandle, width: f64, height: f64) -> Result<(i32, i32, u32, u32), String> {
     let main = app.get_webview_window("main").ok_or("No orb window.")?;
+    beside_window(main, width, height)
+}
+
+/// Where a bubble of `width` x `height` CSS px goes beside the orb: right of it, flipping left
+/// near the edge, above or below when neither fits, always inside the work area. Physical px.
+fn beside_window(main: WebviewWindow, width: f64, height: f64) -> Result<(i32, i32, u32, u32), String> {
+    let app = main.app_handle().clone();
+    let app = &app;
     let scale = main.scale_factor().map_err(|e| e.to_string())?;
     let pos = main.outer_position().map_err(|e| e.to_string())?;
     let size = main.outer_size().map_err(|e| e.to_string())?;
@@ -125,4 +157,17 @@ pub fn beside_orb(app: &AppHandle, width: f64, height: f64) -> Result<(i32, i32,
     y = y.clamp(ay, (ay + ah - h).max(ay));
 
     Ok((x.round() as i32, y.round() as i32, w as u32, h as u32))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::anchor_label;
+
+    #[test]
+    fn tip_anchors_to_main_or_the_spawned_sidekick_that_asked() {
+        assert_eq!(anchor_label("main"), "main");
+        assert_eq!(anchor_label("buddy-3"), "buddy-3");
+        assert_eq!(anchor_label("tip"), "main");
+        assert_eq!(anchor_label("buddychat-2"), "main");
+    }
 }

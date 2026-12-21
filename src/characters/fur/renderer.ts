@@ -162,7 +162,7 @@ export function createFluffy(host: HTMLElement, options: FluffyOptions = {}, hoo
   gl.vertexAttribPointer(0, 2, gl.FLOAT, false, 0, 0);
   gl.bindVertexArray(null);
 
-  let id = CHARACTER_IDS.includes(String(options.character)) ? String(options.character) : "art";
+  let id = CHARACTER_IDS.includes(String(options.character)) ? String(options.character) : "tama";
   let def: CharacterDef = characterDef(id);
   let mesh: FurMesh = buildMesh(def);
   let vao: WebGLVertexArrayObject | null = null;

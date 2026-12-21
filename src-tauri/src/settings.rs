@@ -66,8 +66,8 @@ fn default_panel_height() -> u32 {
     DEFAULT_PANEL_HEIGHT
 }
 
-/// The default companion (v0.9.0: Art, the flagship).
-pub const DEFAULT_SKIN: &str = "art";
+/// The default companion (Grok Bot; Art was the default until it was removed).
+pub const DEFAULT_SKIN: &str = "grok-bot";
 /// v0.9.6: the Visi companion's looks (visi-react's figures) and the one it starts with.
 pub const VISI_FIGURES: &[&str] = &["keeper", "visitor", "sprout", "sentinel", "lantern", "flame", "warden"];
 pub const DEFAULT_VISI_FIGURE: &str = "visitor";
@@ -80,6 +80,8 @@ const REMOVED_SKINS: &[&str] = &[
     "question-block", "mikan", "usagi", "kuma", "neko", "maru", "sankaku", "hoshi", "shikaku", "kokoro",
     // The Winkfold Tabby and Starry companions, swapped for Crown and Kitty.
     "wink-tabby", "wink-starry",
+    // Art, Ditto, Droid, Tilt and Giddy, removed at Alex's request (Dec 21, 2026).
+    "art", "ditto", "droid", "wink-tilt", "wink-giddy",
 ];
 
 fn default_glass_shape() -> String {
@@ -498,11 +500,11 @@ impl Settings {
         }
         self.brain_token = self.brain_token.trim().to_string();
         let skin = self.skin.trim().to_ascii_lowercase();
-        // Removed companions fall back to the default (Art): the ? Block (v0.8.10) and the nine
+        // Removed companions fall back to the default (Grok Bot): the ? Block (v0.8.10) and the nine
         // earlier fluffy friends (v0.8.33).
         let skin = if REMOVED_SKINS.contains(&skin.as_str()) { String::new() } else { skin };
-        // The winged flagship companion was saved as "kibo" before it was named Art.
-        let skin = if skin == "kibo" { "art".to_string() } else { skin };
+        // The winged flagship companion was saved as "kibo" before it was named Art (since removed).
+        let skin = if skin == "kibo" { DEFAULT_SKIN.to_string() } else { skin };
         self.skin = if skin.is_empty() || !skin.chars().all(|c| c.is_ascii_alphanumeric() || c == '-') {
             DEFAULT_SKIN.into()
         } else {
@@ -882,16 +884,20 @@ mod tests {
     }
 
     #[test]
-    fn ditto_and_droid_are_kept_as_the_companion() {
-        for id in ["art", "ditto", "droid", "tama", "grok-bot", "visi", "tension"] {
+    fn shipping_companions_are_kept_and_removed_ones_fall_back() {
+        for id in ["tama", "grok-bot", "visi", "tension", "inok-blue", "wink-beats"] {
             let settings = Settings { skin: format!(" {} ", id.to_uppercase()), ..Settings::default() }.normalized();
             assert_eq!(settings.skin, id, "{id} is a shipping companion and must not fall back");
         }
         let old = Settings { skin: "mikan".into(), ..Settings::default() }.normalized();
         assert_eq!(old.skin, DEFAULT_SKIN);
-        assert_eq!(DEFAULT_SKIN, "art", "Art is the flagship default");
+        for id in ["art", "ditto", "droid", "wink-tilt", "wink-giddy", "kibo"] {
+            let removed = Settings { skin: format!(" {} ", id.to_uppercase()), ..Settings::default() }.normalized();
+            assert_eq!(removed.skin, DEFAULT_SKIN, "{id} was removed and must fall back to the default");
+        }
+        assert_eq!(DEFAULT_SKIN, "grok-bot", "Grok Bot is the default");
         let blank = Settings { skin: String::new(), ..Settings::default() }.normalized();
-        assert_eq!(blank.skin, "art");
+        assert_eq!(blank.skin, "grok-bot");
     }
 
     #[test]

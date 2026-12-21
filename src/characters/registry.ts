@@ -133,7 +133,6 @@ function folderOf(path: string) {
 
 /** v0.9.0: the companion picker order. Anything else follows by name. */
 const PICKER_ORDER = [
-  "art",
   "grok-bot",
   "grok-green",
   "grok-orange",
@@ -142,15 +141,11 @@ const PICKER_ORDER = [
   "grok-blue",
   "grok-purple",
   "tama",
-  "ditto",
-  "droid",
   "visi",
   "tension",
   "inok-blue",
   "inok-coral",
   "inok-purple",
-  "wink-tilt",
-  "wink-giddy",
   "wink-beats",
   "wink-crown",
   "wink-cat",
@@ -169,14 +164,14 @@ export const CHARACTERS: Character[] = Object.entries(manifests)
   })
   .sort((a, b) => rank(a) - rank(b) || a.name.localeCompare(b.name));
 
-/** Picker order: Art, Grok Bot, Tama, Ditto, Droid, Visi, Tension, then the rest by name. */
+/** Picker order: Grok Bot, Tama, Visi, Tension, then the rest by name. (Art, Ditto, Droid, Tilt and Giddy were removed.) */
 function rank(c: Manifest) {
   const at = PICKER_ORDER.indexOf(c.id);
   return at >= 0 ? at : 100;
 }
 
-/** v0.9.0: Art, the flagship default companion. Saved companions that no longer exist fall back to it. */
-export const DEFAULT_CHARACTER = "art";
+/** Grok Bot, the default companion (Art was the default until it was removed). Saved companions that no longer exist fall back to it. */
+export const DEFAULT_CHARACTER = "grok-bot";
 
 export function characterById(id: string | undefined): Character {
   return CHARACTERS.find((c) => c.id === id) ?? CHARACTERS.find((c) => c.id === DEFAULT_CHARACTER) ?? CHARACTERS[0];

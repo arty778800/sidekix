@@ -4,7 +4,7 @@
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
-import { APP_VERSION } from "./version";
+import { APP_VERSION, displayVersion } from "./version";
 
 /** Room around the bubble for its shadow, in CSS px. Must match .tip-root padding. */
 const MARGIN = 8;
@@ -14,7 +14,14 @@ export function TipView() {
   const [clipped, setClipped] = useState(false);
   const bubbleRef = useRef<HTMLDivElement>(null);
   const noteRef = useRef<HTMLParagraphElement>(null);
-  const version = APP_VERSION ? "v" + APP_VERSION : "";
+  const [appVersion, setAppVersion] = useState(APP_VERSION);
+  const version = appVersion ? "v" + appVersion : "";
+
+  useEffect(() => {
+    void invoke<string>("app_version")
+      .then((live) => live && setAppVersion(displayVersion(live)))
+      .catch(() => undefined);
+  }, []);
 
   useEffect(() => {
     document.documentElement.classList.add("tip-window");

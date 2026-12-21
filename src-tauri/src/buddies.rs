@@ -246,10 +246,93 @@ fn spawn_one(app: &AppHandle, skin: &str) -> Result<(), String> {
 fn clean_skin(skin: &str) -> String {
     let skin = skin.trim();
     if skin.is_empty() || skin.len() > 40 || !skin.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
-        "art".to_string()
+        crate::settings::DEFAULT_SKIN.to_string()
     } else {
         skin.to_string()
     }
+}
+
+/// Companions the Spawn sidekick shortcut cycles through, in Settings picker order
+/// (the hidden Grok Bot colour mods are left out, as in Settings > Companion > Desktop crew).
+const CREW_SKINS: &[&str] = &[
+    "grok-bot", "tama", "visi", "tension", "inok-blue", "inok-coral", "inok-purple",
+    "wink-beats", "wink-crown", "wink-cat",
+];
+
+/// The next look for a spawned sidekick: the first skin in picker order that nobody on the desktop (main included) is wearing. When every
+/// look is already out, cycle by how many sidekicks are out.
+fn next_crew_skin(main_skin: &str, crew: &[BuddyInfo]) -> String {
+    let n = CREW_SKINS.len();
+    let start = 0;
+    let taken = |skin: &str| skin == main_skin || crew.iter().any(|b| b.skin == skin);
+    for step in 0..n {
+        let skin = CREW_SKINS[(start + step) % n];
+        if !taken(skin) {
+            return skin.to_string();
+        }
+    }
+    CREW_SKINS[(start + crew.len()) % n].to_string()
+}
+
+/// Spawn sidekick (Actions & Shortcuts / command palette): add one more sidekick to the desktop.
+pub async fn spawn_next(app: AppHandle) -> Result<Vec<BuddyInfo>, String> {
+    let main_skin = crate::settings::load(&app).unwrap_or_default().normalized().skin;
+    let skin = next_crew_skin(&main_skin, &list());
+    spawn_one(&app, &skin)?;
+    changed(&app);
+    Ok(list())
+}
+
+/// Which sidekick Dismiss sidekick removes: the focused one (its window or its chat), else the
+/// most recently spawned one still out. None when no sidekicks are out. Never the main Sidekix.
+fn dismiss_target(crew: &[BuddyInfo], focused: Option<&str>) -> Option<String> {
+    if let Some(label) = focused {
+        if crew.iter().any(|b| b.id == label) {
+            return Some(label.to_string());
+        }
+    }
+    crew.iter()
+        .max_by_key(|b| b.id.trim_start_matches(PREFIX).parse::<u32>().unwrap_or(0))
+        .map(|b| b.id.clone())
+}
+
+fn focused_buddy(app: &AppHandle) -> Option<String> {
+    for buddy in list() {
+        let stage = app.get_webview_window(&buddy.id).map(|w| w.is_focused().unwrap_or(false)).unwrap_or(false);
+        let chat = app
+            .get_webview_window(&chat_label_for(&buddy.id))
+            .map(|w| w.is_focused().unwrap_or(false))
+            .unwrap_or(false);
+        if stage || chat {
+            return Some(buddy.id);
+        }
+    }
+    None
+}
+
+/// Dismiss sidekick (Actions & Shortcuts / command palette). Destroying the window runs
+/// on_destroyed, which closes its chat, drops its meld overlay and state.
+pub fn dismiss_one(app: &AppHandle) -> Vec<BuddyInfo> {
+    let focused = focused_buddy(app);
+    if let Some(label) = dismiss_target(&list(), focused.as_deref()) {
+        if let Some(window) = app.get_webview_window(&label) {
+            let _ = window.destroy();
+        }
+        on_destroyed(app, &label);
+    }
+    list()
+}
+
+/// Command palette: Spawn sidekick.
+#[tauri::command]
+pub async fn buddy_spawn_next(app: AppHandle) -> Result<Vec<BuddyInfo>, String> {
+    spawn_next(app).await
+}
+
+/// Command palette: Dismiss sidekick.
+#[tauri::command]
+pub fn buddy_dismiss_one(app: AppHandle) -> Vec<BuddyInfo> {
+    dismiss_one(&app)
 }
 
 /// Spawn one extra companion with this skin.
@@ -875,4 +958,47 @@ pub fn buddy_request_chat(app: AppHandle, id: String) -> Result<(), String> {
         return Err("That companion is not on the desktop.".into());
     }
     app.emit_to(id.as_str(), "buddy-open-chat", ()).map_err(|e| e.to_string())
+}
+
+#[cfg(test)]
+mod crew_hotkey_tests {
+    use super::*;
+
+    fn crew(items: &[(&str, &str)]) -> Vec<BuddyInfo> {
+        items.iter().map(|(id, skin)| BuddyInfo { id: id.to_string(), skin: skin.to_string() }).collect()
+    }
+
+    #[test]
+    fn spawn_cycles_through_looks_not_on_screen() {
+        let mut out: Vec<BuddyInfo> = vec![];
+        let mut skins = vec![];
+        for i in 1..=3 {
+            let skin = next_crew_skin("grok-bot", &out);
+            skins.push(skin.clone());
+            out.push(BuddyInfo { id: format!("buddy-{i}"), skin });
+        }
+        assert_eq!(skins, ["tama", "visi", "tension"]);
+        // A dismissed look comes back before newer ones.
+        out.remove(1);
+        assert_eq!(next_crew_skin("grok-bot", &out), "visi");
+    }
+
+    #[test]
+    fn spawn_skips_the_main_skin_and_hidden_mods() {
+        assert_eq!(next_crew_skin("tama", &[]), "grok-bot");
+        for removed in ["art", "ditto", "droid", "wink-tilt", "wink-giddy"] {
+            assert!(!CREW_SKINS.contains(&removed), "{removed} was removed");
+        }
+        assert!(!CREW_SKINS.contains(&"grok-blue"));
+    }
+
+    #[test]
+    fn dismiss_picks_focused_then_latest_and_never_main() {
+        let c = crew(&[("buddy-2", "tama"), ("buddy-5", "visi"), ("buddy-3", "tension")]);
+        assert_eq!(dismiss_target(&c, None).as_deref(), Some("buddy-5"));
+        assert_eq!(dismiss_target(&c, Some("buddy-2")).as_deref(), Some("buddy-2"));
+        assert_eq!(dismiss_target(&c, Some("main")).as_deref(), Some("buddy-5"));
+        assert_eq!(dismiss_target(&[], None), None);
+        assert_eq!(dismiss_target(&[], Some("main")), None);
+    }
 }

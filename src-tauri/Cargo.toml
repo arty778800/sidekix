@@ -1,6 +1,6 @@
 [package]
 name = "sidekix"
-version = "0.9.5+5"
+version = "0.9.6"
 description = "A living desktop companion for Windows and Linux: hold Right Shift to talk to Grok."
 authors = ["arty778800"]
 repository = "https://github.com/arty778800/sidekix"

@@ -103,7 +103,7 @@ mod tests {
         for def in all() {
             if let Some(native) = def.native.as_deref() {
                 assert!(
-                    matches!(native, "toggle" | "talk" | "snip" | "analyze" | "palette" | "selection"),
+                    matches!(native, "toggle" | "talk" | "snip" | "analyze" | "palette" | "selection" | "spawn-sidekick" | "dismiss-sidekick"),
                     "{} has unknown native handler {native}",
                     def.id
                 );
@@ -119,6 +119,21 @@ mod tests {
             assert!(is_pick(id), "{id}");
         }
         assert!(!is_pick("snip") && !is_pick("delete"));
+    }
+
+    #[test]
+    fn the_sidekick_crew_actions_are_listed_and_unbound_by_default() {
+        for (id, label, native) in [
+            ("spawn-sidekick", "Spawn sidekick", "spawn-sidekick"),
+            ("dismiss-sidekick", "Dismiss sidekick", "dismiss-sidekick"),
+        ] {
+            let def = get(id).unwrap_or_else(|| panic!("{id} missing"));
+            assert_eq!(def.label, label);
+            assert_eq!(def.native.as_deref(), Some(native));
+            assert!(def.hotkey.is_none(), "{id} should start with no shortcut");
+            assert_ne!(def.listed, Some(false), "{id} should show in Actions & Shortcuts");
+            assert!(!def.panel, "{id} should not open the chat panel");
+        }
     }
 
     #[test]

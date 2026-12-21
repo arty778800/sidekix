@@ -1382,6 +1382,12 @@ export default function App() {
         void show("chat");
       }
     },
+    "spawn-sidekick": () => {
+      void invoke("buddy_spawn_next").catch((err: unknown) => toast(errorText(err)));
+    },
+    "dismiss-sidekick": () => {
+      void invoke("buddy_dismiss_one").catch(() => undefined);
+    },
     "switch-companion": () => {
       void getSettings()
         .then((settings) => {

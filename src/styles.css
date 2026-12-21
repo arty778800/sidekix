@@ -5023,8 +5023,10 @@ html.is-melded .app:not(.is-open):not(.is-menu) .meld-eyes {
 }
 html.is-peek-morph .orb-panel[data-laid="1"] {
   transform-origin: 50% 100% !important;
-  transform: scaleX(var(--panel-sx, 1)) scaleY(var(--panel-sy, 1)) !important;
+  transform: translate3d(0, var(--panel-ty, 0px), 0) scale3d(var(--panel-s, 1), var(--panel-s, 1), 1) !important;
+  opacity: var(--panel-op, 1) !important;
   transition: none !important;
+  backface-visibility: hidden;
 }
 /* Panel below the companion: grow from its top edge instead. */
 html.is-peek-morph .app:not(.is-up) .orb-panel[data-laid="1"] {
@@ -5120,16 +5122,16 @@ html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
 }
 
 
-/* ---- Libraries.dev border-beam look, GPU-composited (SpectrumBorder.tsx) ----
-   Oversized square gradient layers spin with transform only; rounded clips mask them to the
-   panel edge. No filter: blur(), no animated @property, no script loop. */
+
+/* ---- Libraries.dev border-beam look: comets on the true rounded-rect perimeter (SpectrumBorder.tsx) ----
+   Comets ride offset-path with offset-rotate:auto, so speed, length and thickness stay constant
+   on every edge and around every corner. Only offset-distance animates. */
 .spectrum-border.beam-border {
   overflow: visible;
   pointer-events: none;
   opacity: 0;
   transition: opacity 420ms ease;
   contain: layout style paint;
-  container-type: size;
 }
 .beam-border[data-active="1"] {
   opacity: 1;
@@ -5145,22 +5147,14 @@ html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
 .beam-border .bb-hairline {
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
 }
-/* Glow band: from the rim inward, pre-feathered by the mask's soft alpha ramp (no blur). */
+/* Inner glass glow: clipped to the rounded panel, halos fade smoothly inward. */
 .beam-border .bb-glow-clip {
   overflow: hidden;
   border-radius: var(--panel-radius, 22px);
-  -webkit-mask-image:
-    linear-gradient(to bottom, #000 0, rgba(0, 0, 0, 0.55) 7px, rgba(0, 0, 0, 0.18) 16px, transparent 30px, transparent calc(100% - 30px), rgba(0, 0, 0, 0.18) calc(100% - 16px), rgba(0, 0, 0, 0.55) calc(100% - 7px), #000 100%),
-    linear-gradient(to right, #000 0, rgba(0, 0, 0, 0.55) 7px, rgba(0, 0, 0, 0.18) 16px, transparent 30px, transparent calc(100% - 30px), rgba(0, 0, 0, 0.18) calc(100% - 16px), rgba(0, 0, 0, 0.55) calc(100% - 7px), #000 100%);
-  -webkit-mask-composite: source-over;
-  mask-image:
-    linear-gradient(to bottom, #000 0, rgba(0, 0, 0, 0.55) 7px, rgba(0, 0, 0, 0.18) 16px, transparent 30px, transparent calc(100% - 30px), rgba(0, 0, 0, 0.18) calc(100% - 16px), rgba(0, 0, 0, 0.55) calc(100% - 7px), #000 100%),
-    linear-gradient(to right, #000 0, rgba(0, 0, 0, 0.55) 7px, rgba(0, 0, 0, 0.18) 16px, transparent 30px, transparent calc(100% - 30px), rgba(0, 0, 0, 0.18) calc(100% - 16px), rgba(0, 0, 0, 0.55) calc(100% - 7px), #000 100%);
-  mask-composite: add;
   opacity: var(--bb-glow, 0.8);
   transition: opacity 600ms ease;
 }
-/* Crisp core: 2.5 px stroke on the rim. */
+/* Crisp core: exactly the 2.5 px border ring. */
 .beam-border .bb-core-clip {
   overflow: hidden;
   border-radius: var(--panel-radius, 22px);
@@ -5172,87 +5166,90 @@ html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
   opacity: var(--bb-core, 0.92);
   transition: opacity 600ms ease;
 }
-/* Spinning square, big enough to cover the panel corners at any rotation angle. */
-.beam-border .bb-spin {
+.beam-border .bb-comet {
   position: absolute;
-  left: 50%;
-  top: 50%;
-  width: 1700px;
-  height: 1700px;
-  width: 150cqmax;
-  height: 150cqmax;
-  inset: auto;
-  border-radius: 0;
+  left: 0;
+  top: 0;
   pointer-events: none;
-  transform: translate3d(-50%, -50%, 0) rotate(0deg) translateZ(0);
+  offset-path: var(--bb-path, none);
+  offset-rotate: auto;
+  offset-anchor: 50% 50%;
+  offset-distance: 0%;
+  opacity: 0;
   backface-visibility: hidden;
-  will-change: transform;
+  will-change: offset-distance;
 }
-.beam-border[data-active="1"] .bb-spin {
-  animation: bb-rotate var(--bb-orbit, 7s) linear infinite;
+.beam-border[data-active="1"] .bb-comet {
+  opacity: 1;
+  animation: bb-lap var(--bb-orbit, 7s) linear infinite;
 }
-.beam-border[data-active="0"] .bb-spin {
+/* Second comet of each pair starts half a lap ahead, so the two chase opposite each other. */
+.beam-border[data-active="1"] .bb-comet.bb-lag {
+  animation-delay: calc(var(--bb-orbit, 7s) / -2);
+}
+.beam-border[data-active="0"] .bb-comet {
   animation-play-state: paused;
 }
-@keyframes bb-rotate {
-  from { transform: translate3d(-50%, -50%, 0) rotate(0deg) translateZ(0); }
-  to { transform: translate3d(-50%, -50%, 0) rotate(360deg) translateZ(0); }
+@keyframes bb-lap {
+  from { offset-distance: 0%; }
+  to { offset-distance: 100%; }
 }
-/* Two chasing neon arcs, soft heads and tails, clean dark gaps between them. */
-.beam-border .bb-core {
-  background: conic-gradient(
-    from 0deg,
-    rgba(34, 243, 255, 0) 0deg,
-    rgba(34, 243, 255, 0.55) 10deg,
-    #22f3ff 22deg,
-    #5b7cff 36deg,
-    #b05cff 50deg,
-    #ff42b3 64deg,
-    #ffc83d 76deg,
-    rgba(255, 232, 170, 0.95) 82deg,
-    rgba(255, 200, 61, 0.35) 92deg,
-    rgba(255, 200, 61, 0) 104deg,
-    transparent 112deg,
-    transparent 180deg,
-    rgba(34, 243, 255, 0) 180deg,
-    rgba(34, 243, 255, 0.55) 190deg,
-    #22f3ff 202deg,
-    #5b7cff 216deg,
-    #b05cff 230deg,
-    #ff42b3 244deg,
-    #ffc83d 256deg,
-    rgba(255, 232, 170, 0.95) 262deg,
-    rgba(255, 200, 61, 0.35) 272deg,
-    rgba(255, 200, 61, 0) 284deg,
-    transparent 292deg,
-    transparent 360deg
+/* Core comet: elongated pill along the tangent. Tail (left) -> gold -> magenta -> violet ->
+   blue -> cyan -> white-cyan leading tip (right). Taller than the stroke; the ring mask trims it. */
+.beam-border .bb-core-comet {
+  width: 240px;
+  height: 18px;
+  border-radius: 999px;
+  background: linear-gradient(
+    90deg,
+    rgba(255, 200, 61, 0) 0%,
+    rgba(255, 200, 61, 0.35) 10%,
+    #ffc83d 22%,
+    #ff42b3 38%,
+    #b05cff 52%,
+    #5b7cff 66%,
+    #22f3ff 80%,
+    #d8fdff 93%,
+    rgba(216, 253, 255, 0) 100%
   );
 }
-/* Glow: the same two arcs, wider and softer. */
-.beam-border .bb-glow {
-  background: conic-gradient(
-    from 0deg,
-    rgba(34, 243, 255, 0) 0deg,
-    rgba(34, 243, 255, 0.5) 14deg,
-    rgba(34, 243, 255, 0.9) 26deg,
-    rgba(91, 124, 255, 0.9) 38deg,
-    rgba(176, 92, 255, 0.9) 52deg,
-    rgba(255, 66, 179, 0.9) 66deg,
-    rgba(255, 200, 61, 0.85) 80deg,
-    rgba(255, 200, 61, 0.3) 96deg,
-    rgba(255, 200, 61, 0) 112deg,
-    transparent 180deg,
-    rgba(34, 243, 255, 0) 180deg,
-    rgba(34, 243, 255, 0.5) 194deg,
-    rgba(34, 243, 255, 0.9) 206deg,
-    rgba(91, 124, 255, 0.9) 218deg,
-    rgba(176, 92, 255, 0.9) 232deg,
-    rgba(255, 66, 179, 0.9) 246deg,
-    rgba(255, 200, 61, 0.85) 260deg,
-    rgba(255, 200, 61, 0.3) 276deg,
-    rgba(255, 200, 61, 0) 292deg,
-    transparent 360deg
-  );
+/* Glow comet: soft halo, 8-stop smooth alpha falloff, tinted along its length to match the core. */
+.beam-border .bb-glow-comet {
+  width: 300px;
+  height: 110px;
+  background:
+    radial-gradient(ellipse 50% 50% at 50% 50%,
+      rgba(255, 255, 255, 0.16) 0%,
+      rgba(255, 255, 255, 0.1) 18%,
+      rgba(255, 255, 255, 0.06) 36%,
+      rgba(255, 255, 255, 0.03) 54%,
+      rgba(255, 255, 255, 0.013) 72%,
+      rgba(255, 255, 255, 0.004) 86%,
+      rgba(255, 255, 255, 0) 100%),
+    radial-gradient(ellipse 34% 46% at 80% 50%,
+      rgba(34, 243, 255, 0.5) 0%,
+      rgba(34, 243, 255, 0.33) 18%,
+      rgba(60, 170, 255, 0.2) 36%,
+      rgba(91, 124, 255, 0.11) 54%,
+      rgba(91, 124, 255, 0.045) 72%,
+      rgba(91, 124, 255, 0.015) 86%,
+      rgba(91, 124, 255, 0) 100%),
+    radial-gradient(ellipse 32% 46% at 52% 50%,
+      rgba(176, 92, 255, 0.46) 0%,
+      rgba(190, 80, 240, 0.3) 18%,
+      rgba(220, 70, 210, 0.18) 36%,
+      rgba(255, 66, 179, 0.1) 54%,
+      rgba(255, 66, 179, 0.04) 72%,
+      rgba(255, 66, 179, 0.013) 86%,
+      rgba(255, 66, 179, 0) 100%),
+    radial-gradient(ellipse 32% 46% at 24% 50%,
+      rgba(255, 200, 61, 0.4) 0%,
+      rgba(255, 150, 90, 0.26) 18%,
+      rgba(255, 100, 150, 0.16) 36%,
+      rgba(255, 66, 179, 0.09) 54%,
+      rgba(255, 66, 179, 0.036) 72%,
+      rgba(255, 66, 179, 0.012) 86%,
+      rgba(255, 66, 179, 0) 100%);
 }
 /* Speaking: warm, lively breathing on the glow (opacity only). */
 .beam-border[data-state="speaking"][data-active="1"] .bb-glow-clip {
@@ -5263,13 +5260,14 @@ html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
   50% { opacity: var(--bb-glow, 1); }
 }
 @media (prefers-reduced-motion: reduce) {
-  .beam-border[data-active="1"] .bb-spin,
+  .beam-border[data-active="1"] .bb-comet,
   .beam-border[data-state="speaking"][data-active="1"] .bb-glow-clip {
     animation: none !important;
   }
+  .beam-border .bb-comet.bb-lag { offset-distance: 50%; }
 }
 
-/* ---- Libraries.dev distortion-waves style chat-open sheen, GPU-composited (DistortionWavePop.tsx) ----
+/* ---- Chat-open liquid-glass bloom (DistortionWavePop.tsx) ----
    Overlay only: the chat content is never filtered. transform + opacity keyframes only. */
 .dw-pop {
   position: absolute;
@@ -5284,7 +5282,7 @@ html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
 .dw-pop.is-running {
   visibility: visible;
 }
-.dw-sheen,
+.dw-bloom,
 .dw-rim {
   position: absolute;
   pointer-events: none;
@@ -5292,62 +5290,84 @@ html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
   backface-visibility: hidden;
   will-change: transform, opacity;
 }
-/* Pre-feathered iridescent band: soft radial colour pools fading to transparent at every edge. */
-.dw-sheen {
-  left: -10%;
-  right: -10%;
-  top: 0;
-  height: 46%;
-  background:
-    radial-gradient(ellipse 46% 58% at 14% 52%, rgba(255, 201, 21, 0.8), rgba(255, 201, 21, 0) 72%),
-    radial-gradient(ellipse 44% 56% at 34% 46%, rgba(255, 122, 182, 0.82), rgba(255, 122, 182, 0) 72%),
-    radial-gradient(ellipse 44% 58% at 52% 54%, rgba(180, 60, 235, 0.8), rgba(180, 60, 235, 0) 72%),
-    radial-gradient(ellipse 44% 56% at 70% 46%, rgba(140, 150, 255, 0.82), rgba(140, 150, 255, 0) 72%),
-    radial-gradient(ellipse 46% 58% at 88% 52%, rgba(90, 205, 255, 0.82), rgba(90, 205, 255, 0) 72%),
-    linear-gradient(to bottom, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.16) 50%, rgba(255, 255, 255, 0) 100%);
-  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 70%, transparent 100%);
-  mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 70%, transparent 100%);
+/* Soft iridescent bloom centred on the companion anchor (middle of the edge nearest him). */
+.dw-bloom {
+  left: 50%;
+  width: 150%;
+  aspect-ratio: 1;
+  margin-left: -75%;
+  border-radius: 50%;
   mix-blend-mode: screen;
+  background:
+    radial-gradient(circle closest-side at 50% 50%,
+      rgba(255, 255, 255, 0.34) 0%,
+      rgba(236, 226, 255, 0.24) 14%,
+      rgba(214, 204, 255, 0.16) 28%,
+      rgba(190, 190, 255, 0.1) 42%,
+      rgba(170, 200, 255, 0.055) 56%,
+      rgba(160, 210, 255, 0.026) 70%,
+      rgba(160, 210, 255, 0.009) 84%,
+      rgba(160, 210, 255, 0) 100%),
+    radial-gradient(circle closest-side at 34% 56%,
+      rgba(255, 122, 182, 0.36) 0%,
+      rgba(255, 140, 170, 0.24) 14%,
+      rgba(255, 170, 140, 0.15) 28%,
+      rgba(255, 190, 110, 0.09) 42%,
+      rgba(255, 201, 21, 0.05) 56%,
+      rgba(255, 201, 21, 0.022) 70%,
+      rgba(255, 201, 21, 0.007) 84%,
+      rgba(255, 201, 21, 0) 100%),
+    radial-gradient(circle closest-side at 66% 54%,
+      rgba(90, 205, 255, 0.36) 0%,
+      rgba(110, 180, 255, 0.24) 14%,
+      rgba(140, 150, 255, 0.15) 28%,
+      rgba(170, 110, 250, 0.09) 42%,
+      rgba(180, 60, 235, 0.05) 56%,
+      rgba(180, 60, 235, 0.022) 70%,
+      rgba(180, 60, 235, 0.007) 84%,
+      rgba(180, 60, 235, 0) 100%),
+    radial-gradient(circle closest-side at 50% 40%,
+      rgba(180, 60, 235, 0.26) 0%,
+      rgba(190, 80, 240, 0.17) 16%,
+      rgba(210, 90, 220, 0.11) 32%,
+      rgba(235, 100, 160, 0.065) 48%,
+      rgba(235, 100, 160, 0.034) 64%,
+      rgba(235, 100, 160, 0.014) 78%,
+      rgba(235, 100, 160, 0.004) 90%,
+      rgba(235, 100, 160, 0) 100%);
 }
-/* Up: panel grows from its bottom edge, so the sheen rises from the bottom. */
-.dw-pop[data-dir="up"] .dw-sheen { transform: translate3d(0, 240%, 0) scaleY(0.8); }
-.dw-pop[data-dir="up"].is-running .dw-sheen { animation: dw-rise 480ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-@keyframes dw-rise {
-  0% { transform: translate3d(0, 240%, 0) scaleY(0.8); opacity: 0; }
-  14% { opacity: 0.95; }
-  62% { opacity: 0.8; }
-  100% { transform: translate3d(0, -130%, 0) scaleY(1.15); opacity: 0; }
+.dw-pop[data-dir="up"] .dw-bloom { top: 100%; margin-top: -75%; }
+.dw-pop[data-dir="down"] .dw-bloom { top: 0; margin-top: -75%; }
+.dw-pop.is-running .dw-bloom {
+  animation: dw-bloom 480ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
-/* Down: panel grows from its top edge, sheen sweeps downward. */
-.dw-pop[data-dir="down"] .dw-sheen { transform: translate3d(0, -130%, 0) scaleY(0.8); }
-.dw-pop[data-dir="down"].is-running .dw-sheen { animation: dw-fall 480ms cubic-bezier(0.16, 1, 0.3, 1) both; }
-@keyframes dw-fall {
-  0% { transform: translate3d(0, -130%, 0) scaleY(0.8); opacity: 0; }
-  14% { opacity: 0.95; }
-  62% { opacity: 0.8; }
-  100% { transform: translate3d(0, 240%, 0) scaleY(1.15); opacity: 0; }
+@keyframes dw-bloom {
+  0% { transform: translate3d(0, 0, 0) scale3d(0.35, 0.35, 1); opacity: 0; }
+  18% { opacity: 0.95; }
+  55% { opacity: 0.6; }
+  100% { transform: translate3d(0, 0, 0) scale3d(1.35, 1.35, 1); opacity: 0; }
 }
-/* Iridescent glass-edge shimmer that lingers briefly as the panel settles. */
+/* Delicate hairline prism rim shimmer that settles into the border beam. */
 .dw-rim {
   inset: 0;
   border-radius: inherit;
   box-shadow:
-    inset 0 0 0 1.5px rgba(255, 255, 255, 0.5),
-    inset 0 0 22px 2px rgba(180, 120, 255, 0.5),
-    inset 0 0 48px 6px rgba(90, 200, 255, 0.26);
+    inset 0 0 0 1px rgba(255, 255, 255, 0.55),
+    inset 0 0 14px 1px rgba(170, 140, 255, 0.38),
+    inset 0 0 34px 4px rgba(90, 200, 255, 0.18);
   background:
-    radial-gradient(60% 28% at 0% 100%, rgba(235, 100, 160, 0.34), rgba(235, 100, 160, 0) 70%),
-    radial-gradient(60% 28% at 100% 0%, rgba(127, 217, 238, 0.32), rgba(127, 217, 238, 0) 70%),
-    radial-gradient(70% 24% at 50% 0%, rgba(180, 40, 230, 0.22), rgba(180, 40, 230, 0) 70%),
-    radial-gradient(70% 24% at 50% 100%, rgba(255, 201, 21, 0.18), rgba(255, 201, 21, 0) 70%);
+    radial-gradient(60% 26% at 0% 100%, rgba(235, 100, 160, 0.22), rgba(235, 100, 160, 0) 70%),
+    radial-gradient(60% 26% at 100% 0%, rgba(127, 217, 238, 0.2), rgba(127, 217, 238, 0) 70%),
+    radial-gradient(70% 22% at 50% 0%, rgba(180, 40, 230, 0.14), rgba(180, 40, 230, 0) 70%),
+    radial-gradient(70% 22% at 50% 100%, rgba(255, 201, 21, 0.12), rgba(255, 201, 21, 0) 70%);
 }
 .dw-pop.is-running .dw-rim {
-  animation: dw-rim 740ms cubic-bezier(0.16, 1, 0.3, 1) both;
+  animation: dw-rim 640ms cubic-bezier(0.22, 1, 0.36, 1) both;
 }
 @keyframes dw-rim {
   0% { opacity: 0; }
-  30% { opacity: 1; }
-  60% { opacity: 0.7; }
+  28% { opacity: 1; }
+  62% { opacity: 0.6; }
   100% { opacity: 0; }
 }
 @media (prefers-reduced-motion: reduce) {

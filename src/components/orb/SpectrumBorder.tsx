@@ -1,21 +1,24 @@
-// Libraries.dev border-beam look on the big Ask Grok panel, GPU-composited edition.
+// Libraries.dev border-beam look on the big Ask Grok panel: two neon comets travelling the
+// true rounded-rectangle perimeter at constant pixel speed.
 //
-// Two oversized square gradient layers spin with pure CSS transform keyframes
-// (rotate(...) translateZ(0)) inside rounded clips on the panel edge:
-//   - .bb-core: a crisp 2.5 px neon stroke carrying two bright chasing arcs
-//     (cyan -> electric blue -> violet -> hot magenta -> gold) separated by dark gaps;
-//   - .bb-glow: a pre-feathered multi-stop glow band hugging the glass lip from inside,
-//     turning in lockstep with the core.
-// No live filter: blur(), no @property angle animation, no script loop. State only changes the
-// orbit duration (kept continuous through the Web Animations API so the beam never jumps) and
-// the layer opacities.
+// A spinning conic gradient races and stretches along the long edges of a wide rectangle and
+// crawls down the short ones, and meets the rounded corners with seams. Instead each comet is a
+// small element moved along an exact rounded-rect offset-path (inset by half the 2.5 px stroke),
+// rotated to the path tangent (offset-rotate: auto), so it keeps its length and thickness on
+// every edge and turns smoothly around every corner.
+//   - core: two sleek elongated gradient pills, masked to the 2.5 px border ring;
+//   - glow: two matching soft radial halos (8-stop smooth alpha falloff, no banding), clipped to
+//     the panel's rounded rect and moving in lockstep.
+// The path is rebuilt by a ResizeObserver when the panel size or radius changes. Motion is CSS
+// offset-distance keyframes on the compositor; state only changes the lap duration, and speed
+// changes keep progress continuous through the Web Animations API (no jumping).
 
 import { useLayoutEffect, useRef, type CSSProperties } from "react";
 
 export type BorderState = "idle" | "listening" | "thinking" | "speaking";
 
 interface Target {
-  /** Seconds per orbit. */
+  /** Seconds per lap of the perimeter. */
   orbit: number;
   core: number;
   glow: number;
@@ -28,6 +31,26 @@ const TARGETS: Record<BorderState, Target> = {
   speaking: { orbit: 4.0, core: 1, glow: 1 },
 };
 
+/** Half of the 2.5 px border stroke: the path runs down the middle of the stroke. */
+const STROKE_INSET = 1.25;
+
+const f = (n: number) => (Math.round(n * 100) / 100).toString();
+
+/** Exact rounded-rectangle perimeter, clockwise from the top edge, inset by `inset` px. */
+export function roundedRectPath(width: number, height: number, radius: number, inset = STROKE_INSET): string {
+  const x0 = inset;
+  const y0 = inset;
+  const x1 = Math.max(inset, width - inset);
+  const y1 = Math.max(inset, height - inset);
+  const r = Math.max(0, Math.min(radius - inset, (x1 - x0) / 2, (y1 - y0) / 2));
+  return (
+    `M ${f(x0 + r)},${f(y0)} H ${f(x1 - r)} A ${f(r)},${f(r)} 0 0 1 ${f(x1)},${f(y0 + r)}` +
+    ` V ${f(y1 - r)} A ${f(r)},${f(r)} 0 0 1 ${f(x1 - r)},${f(y1)}` +
+    ` H ${f(x0 + r)} A ${f(r)},${f(r)} 0 0 1 ${f(x0)},${f(y1 - r)}` +
+    ` V ${f(y0 + r)} A ${f(r)},${f(r)} 0 0 1 ${f(x0 + r)},${f(y0)} Z`
+  );
+}
+
 interface SpectrumBorderProps {
   active: boolean;
   state: BorderState;
@@ -38,8 +61,29 @@ export function SpectrumBorder({ active, state }: SpectrumBorderProps) {
   const ref = useRef<HTMLDivElement>(null);
   const prevOrbit = useRef(t.orbit);
 
-  // Changing animation-duration remaps progress and makes the beam jump. Rescale currentTime
-  // instead so the new speed picks up exactly where the beam is.
+  // Keep the offset-path pixel-exact for the current panel size and corner radius.
+  useLayoutEffect(() => {
+    const el = ref.current;
+    if (!el) return;
+    let last = "";
+    const update = () => {
+      const w = el.offsetWidth;
+      const h = el.offsetHeight;
+      if (w <= 0 || h <= 0) return;
+      const radius = parseFloat(getComputedStyle(el).borderTopLeftRadius) || 22;
+      const path = `path("${roundedRectPath(w, h, radius)}")`;
+      if (path === last) return;
+      last = path;
+      el.style.setProperty("--bb-path", path);
+    };
+    update();
+    const ro = new ResizeObserver(update);
+    ro.observe(el);
+    return () => ro.disconnect();
+  }, []);
+
+  // Changing animation-duration remaps progress and makes the comets jump. Rescale currentTime
+  // instead so the new speed picks up exactly where each comet is.
   useLayoutEffect(() => {
     const el = ref.current;
     const prev = prevOrbit.current;
@@ -66,10 +110,12 @@ export function SpectrumBorder({ active, state }: SpectrumBorderProps) {
     >
       <div className="bb-hairline" />
       <div className="bb-glow-clip">
-        <div className="bb-spin bb-glow" />
+        <div className="bb-comet bb-glow-comet" />
+        <div className="bb-comet bb-glow-comet bb-lag" />
       </div>
       <div className="bb-core-clip">
-        <div className="bb-spin bb-core" />
+        <div className="bb-comet bb-core-comet" />
+        <div className="bb-comet bb-core-comet bb-lag" />
       </div>
     </div>
   );

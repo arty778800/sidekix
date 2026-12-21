@@ -1,19 +1,17 @@
-// Libraries.dev distortion-waves style chat-open entrance, GPU-composited edition.
+// Liquid-glass bloom for the chat-open entrance, GPU-composited.
 //
-// The chat UI itself is never filtered or warped: no SVG feDisplacementMap / feTurbulence, no
-// live filter: blur(), no per-frame script writes. This component only adds decorative overlay
-// layers inside the panel and toggles one class; CSS keyframes animate transform + opacity only,
-// so every frame is a compositor move of already-rasterized layers.
-//   - open: a pre-feathered iridescent rainbow sheen (multi-stop gradients with soft alpha
-//     fadeouts) sweeps across the panel in step with the companion rise (peekMorph RISE_MS 440),
-//     then a silky iridescent glass-edge shimmer fades out as the panel settles;
-//   - close: nothing is drawn here; the panel just scales/fades down with the companion.
-// prefers-reduced-motion skips the sheen.
+// The chat UI itself is never filtered or warped. This component only adds decorative overlay
+// layers inside the panel and toggles one class; CSS keyframes animate transform + opacity only.
+//   - open: a soft radial iridescent bloom grows out of the companion anchor point (the middle of
+//     the panel edge nearest the companion) while a delicate hairline prism rim shimmer settles
+//     into the border beam;
+//   - close: nothing is drawn here; the panel scales and fades uniformly with the companion.
+// prefers-reduced-motion skips the bloom.
 
 import { useEffect, useRef } from "react";
 
-/** Rise 440 ms + a little settle for the edge shimmer. */
-const OPEN_MS = 760;
+/** Bloom 480 ms, rim shimmer 640 ms. */
+const OPEN_MS = 680;
 
 export function DistortionWavePop({ open }: { open: boolean }) {
   const root = useRef<HTMLDivElement>(null);
@@ -41,7 +39,7 @@ export function DistortionWavePop({ open }: { open: boolean }) {
 
   return (
     <div className="dw-pop" ref={root} aria-hidden="true" data-dir="up">
-      <div className="dw-sheen" />
+      <div className="dw-bloom" />
       <div className="dw-rim" />
     </div>
   );

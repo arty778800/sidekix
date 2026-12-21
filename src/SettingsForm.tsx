@@ -245,6 +245,15 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [brainNote, setBrainNote] = useState("");
+  const [customColorOpen, setCustomColorOpen] = useState(false);
+  const [hexDraft, setHexDraft] = useState("");
+  const colorSaveTimer = useRef<number | null>(null);
+
+  useEffect(() => {
+    return () => {
+      if (colorSaveTimer.current !== null) window.clearTimeout(colorSaveTimer.current);
+    };
+  }, []);
 
   useEffect(() => {
     let alive = true;
@@ -289,9 +298,6 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
   const visiLook = isVisiFigure(settings.visiFigure) ? settings.visiFigure : DEFAULT_VISI_FIGURE;
   const grokbotMod: GrokBotMod = isGrokBotMod(settings.grokbotMod) ? settings.grokbotMod : DEFAULT_GROKBOT_MOD;
   const grokbotColor = normalizeGrokBotColor(settings.grokbotColor);
-  const [customColorOpen, setCustomColorOpen] = useState(false);
-  const [hexDraft, setHexDraft] = useState(grokbotColor);
-  const colorSaveTimer = useRef<number | null>(null);
   const [curHue, curSat, curLight] = hexToHsl(grokbotColor);
   const applyGrokBotColor = (hex: string, immediate = false) => {
     const clean = normalizeGrokBotColor(hex);

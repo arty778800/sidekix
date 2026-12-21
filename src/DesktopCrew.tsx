@@ -13,10 +13,38 @@ interface BuddyInfo {
   skin: string;
 }
 
+const CREW_PROVIDER_OPTIONS: { value: string; label: string }[] = [
+  { value: "", label: "Global default" },
+  { value: "api_key", label: "API Key" },
+  { value: "grok", label: "Grok CLI" },
+  { value: "claude", label: "Claude Code" },
+  { value: "codex", label: "Codex" },
+  { value: "gemini", label: "Gemini" },
+  { value: "custom", label: "Custom ACP" },
+  { value: "local", label: "Local" },
+];
+
 export function DesktopCrew({ selected }: { selected: string }) {
   const [crew, setCrew] = useState<BuddyInfo[]>([]);
   const [error, setError] = useState("");
   const [busy, setBusy] = useState(false);
+  // Phase 2: per-companion provider overrides (buddy id -> provider), saved in settings.
+  const [providers, setProviders] = useState<Record<string, string>>({});
+
+  useEffect(() => {
+    void invoke<Record<string, string>>("buddy_provider_overrides").then(setProviders).catch(() => undefined);
+    const unlisten = listen<Record<string, string>>("companion-providers-changed", (event) => setProviders(event.payload));
+    return () => {
+      void unlisten.then((stop) => stop()).catch(() => undefined);
+    };
+  }, []);
+
+  const setProvider = (id: string, provider: string) => {
+    setError("");
+    void invoke<Record<string, string>>("buddy_set_provider_override", { id, provider: provider || null })
+      .then(setProviders)
+      .catch((err: unknown) => setError(String(err)));
+  };
 
   useEffect(() => {
     void invoke<BuddyInfo[]>("buddy_list").then(setCrew).catch(() => undefined);
@@ -63,7 +91,31 @@ export function DesktopCrew({ selected }: { selected: string }) {
           <span className="crew-count">{crew.length} on desktop</span>
           {crew.map((buddy) => (
             <span key={buddy.id} className="crew-chip">
-              {characterById(buddy.skin).name}
+              <button
+                type="button"
+                className="crew-chip-name"
+                aria-label={`Open ${characterById(buddy.skin).name}'s chat`}
+                title="Open this companion's chat"
+                onClick={() => {
+                  setError("");
+                  void invoke("buddy_open_chat", { id: buddy.id }).catch((err: unknown) => setError(String(err)));
+                }}
+              >
+                {characterById(buddy.skin).name}
+              </button>
+              <select
+                className="crew-provider-select"
+                aria-label={`Provider for ${characterById(buddy.skin).name}`}
+                title="Which provider answers in this companion's own chat"
+                value={providers[buddy.id] ?? ""}
+                onChange={(event) => setProvider(buddy.id, event.target.value)}
+              >
+                {CREW_PROVIDER_OPTIONS.map((option) => (
+                  <option key={option.value} value={option.value}>
+                    {option.label}
+                  </option>
+                ))}
+              </select>
               <button
                 type="button"
                 className="crew-chip-x"

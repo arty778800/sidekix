@@ -62,6 +62,7 @@ pub fn on_destroyed(app: &AppHandle, label: &str) {
             before != buddies.len()
         })
         .unwrap_or(false);
+    close_chat_for(app, label);
     if removed {
         changed(app);
     }
@@ -362,6 +363,7 @@ pub fn set_visible(app: &AppHandle, visible: bool) {
             let _ = if visible { window.show() } else { window.hide() };
         }
     }
+    set_chats_visible(app, visible);
 }
 
 /// Settings > Companion size changed: resize every crew window, keeping its foot on the taskbar.
@@ -387,4 +389,231 @@ pub fn rescale(app: &AppHandle) {
         let _ = window.set_position(PhysicalPosition::new(x, y));
     }
     let _ = app.emit("crew-settings", ());
+}
+
+// ---------------------------------------------------------------------------
+// Phase 2: per-companion provider overrides (stored in settings.json so they
+// survive restarts; buddy ids restart at buddy-1 each launch).
+// ---------------------------------------------------------------------------
+
+pub const COMPANION_PROVIDERS: [&str; 7] = ["api_key", "local", "grok", "claude", "codex", "gemini", "custom"];
+
+/// Saved per-companion provider overrides: buddy id -> provider.
+#[tauri::command]
+pub fn buddy_provider_overrides(app: AppHandle) -> std::collections::HashMap<String, String> {
+    crate::settings::load(&app)
+        .map(|s| s.normalized().companion_provider_overrides)
+        .unwrap_or_default()
+}
+
+/// Set (`provider`) or clear (None / "" / "inherit") one companion's provider override.
+#[tauri::command]
+pub fn buddy_set_provider_override(
+    app: AppHandle,
+    id: String,
+    provider: Option<String>,
+) -> Result<std::collections::HashMap<String, String>, String> {
+    let id = id.trim().to_string();
+    if !is_buddy(&id) && id != "main" {
+        return Err("Not a crew companion.".into());
+    }
+    let mut settings = crate::settings::load(&app)?;
+    let value = provider.map(|p| p.trim().to_ascii_lowercase()).unwrap_or_default();
+    if value.is_empty() || value == "inherit" || value == "global" {
+        settings.companion_provider_overrides.remove(&id);
+    } else if COMPANION_PROVIDERS.contains(&value.as_str()) {
+        settings.companion_provider_overrides.insert(id.clone(), value);
+    } else {
+        return Err(format!("Unknown provider: {value}"));
+    }
+    crate::settings::save(&app, &settings)?;
+    let saved = crate::settings::load(&app)?.normalized().companion_provider_overrides;
+    let _ = app.emit("companion-providers-changed", saved.clone());
+    Ok(saved)
+}
+
+// ---------------------------------------------------------------------------
+// Per-buddy chat windows: clicking a spawned crew companion (clean click, no drag)
+// opens its own chat window "buddychat-N" anchored beside "buddy-N". Each window
+// keeps its own conversation in its own webview, and closing hides it so the
+// conversation survives until the companion is dismissed.
+// ---------------------------------------------------------------------------
+
+pub const CHAT_PREFIX: &str = "buddychat-";
+const CHAT_W: f64 = 420.0;
+const CHAT_H: f64 = 560.0;
+const CHAT_GAP: f64 = 10.0;
+
+fn chat_label_for(buddy: &str) -> String {
+    format!("{CHAT_PREFIX}{}", buddy.trim_start_matches(PREFIX))
+}
+
+pub fn is_buddy_chat(label: &str) -> bool {
+    label.starts_with(CHAT_PREFIX)
+}
+
+fn buddy_label_for_chat(chat: &str) -> String {
+    format!("{PREFIX}{}", chat.trim_start_matches(CHAT_PREFIX))
+}
+
+/// Place the chat window beside the buddy: to its left if there is room, else right,
+/// bottom-aligned with the buddy's foot and clamped inside the work area.
+fn place_chat(app: &AppHandle, buddy: &WebviewWindow, chat: &WebviewWindow) {
+    let (Ok(bpos), Ok(bsize)) = (buddy.outer_position(), buddy.outer_size()) else { return };
+    let monitor = buddy
+        .current_monitor()
+        .ok()
+        .flatten()
+        .or_else(|| app.primary_monitor().ok().flatten());
+    let scale = buddy.scale_factor().unwrap_or(1.0);
+    let (cw, ch) = chat
+        .outer_size()
+        .map(|s| (s.width as f64, s.height as f64))
+        .unwrap_or((CHAT_W * scale, CHAT_H * scale));
+    let (bx, by) = (bpos.x as f64, bpos.y as f64);
+    let (bw, bh) = (bsize.width as f64, bsize.height as f64);
+    let gap = CHAT_GAP * scale;
+    let (ax, ay, aw, ah) = match &monitor {
+        Some(m) => {
+            let wa = m.work_area();
+            (wa.position.x as f64, wa.position.y as f64, wa.size.width as f64, wa.size.height as f64)
+        }
+        None => (bx - cw, by - ch, cw * 3.0, ch * 2.0),
+    };
+    let left = bx - gap - cw;
+    let mut x = if left >= ax { left } else { bx + bw + gap };
+    x = x.max(ax).min((ax + aw - cw).max(ax));
+    let mut y = by + bh - ch;
+    y = y.max(ay).min((ay + ah - ch).max(ay));
+    let _ = chat.set_position(PhysicalPosition::new(x.round() as i32, y.round() as i32));
+}
+
+/// Toggle the calling buddy's chat window. Returns true when it is now open.
+#[tauri::command]
+pub async fn buddy_toggle_chat(app: AppHandle, window: WebviewWindow) -> Result<bool, String> {
+    let label = window.label().to_string();
+    toggle_chat_for(&app, &label).await
+}
+
+async fn toggle_chat_for(app: &AppHandle, label: &str) -> Result<bool, String> {
+    let label = label.to_string();
+    let Some(window) = app.get_webview_window(&label) else {
+        return Err("That companion is not on the desktop.".into());
+    };
+    if !is_buddy(&label) {
+        return Err("Not a crew companion.".into());
+    }
+    let chat_label = chat_label_for(&label);
+    if let Some(chat) = app.get_webview_window(&chat_label) {
+        if chat.is_visible().unwrap_or(false) {
+            let _ = chat.hide();
+            return Ok(false);
+        }
+        place_chat(&app, &window, &chat);
+        let _ = chat.show();
+        let _ = chat.set_focus();
+        let _ = chat.emit("buddy-chat-shown", ());
+        return Ok(true);
+    }
+    let scale = window.scale_factor().unwrap_or(1.0);
+    let zoom = layout::zoom();
+    let _ = scale;
+    let chat = WebviewWindowBuilder::new(app, &chat_label, WebviewUrl::App("index.html".into()))
+        .title("Sidekix crew chat")
+        .decorations(false)
+        .transparent(true)
+        .shadow(false)
+        .always_on_top(true)
+        .resizable(false)
+        .maximizable(false)
+        .minimizable(false)
+        .skip_taskbar(true)
+        .focused(true)
+        .visible(false)
+        .inner_size(CHAT_W * zoom, CHAT_H * zoom)
+        .build()
+        .map_err(|err| format!("Could not open the companion chat: {err}"))?;
+    place_chat(&app, &window, &chat);
+    let _ = chat.show();
+    let _ = chat.set_focus();
+    Ok(true)
+}
+
+/// Hide the calling buddy chat window (its close button), keeping its conversation.
+#[tauri::command]
+pub fn buddy_chat_hide(_app: AppHandle, window: WebviewWindow) -> Result<(), String> {
+    let label = window.label().to_string();
+    if !is_buddy_chat(&label) {
+        return Err("Not a companion chat.".into());
+    }
+    window.hide().map_err(|err| err.to_string())
+}
+
+/// Which companion a buddy chat window belongs to, plus its skin and provider override.
+#[derive(Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BuddyChatInfo {
+    pub buddy_id: String,
+    pub skin: String,
+    pub provider_override: Option<String>,
+    pub global_mode: String,
+    pub global_cli_provider: String,
+    pub subscription_enabled: bool,
+}
+
+#[tauri::command]
+pub fn buddy_chat_info(app: AppHandle, window: WebviewWindow) -> Result<BuddyChatInfo, String> {
+    let label = window.label().to_string();
+    if !is_buddy_chat(&label) {
+        return Err("Not a companion chat.".into());
+    }
+    let buddy_id = buddy_label_for_chat(&label);
+    let skin = list()
+        .into_iter()
+        .find(|b| b.id == buddy_id)
+        .map(|b| b.skin)
+        .unwrap_or_default();
+    let settings = crate::settings::load(&app).map(|s| s.normalized()).unwrap_or_default();
+    Ok(BuddyChatInfo {
+        provider_override: settings.companion_provider_overrides.get(&buddy_id).cloned(),
+        global_mode: settings.effective_provider_mode().to_string(),
+        global_cli_provider: settings.cli_provider.clone(),
+        subscription_enabled: settings.subscription_cli_enabled,
+        buddy_id,
+        skin,
+    })
+}
+
+/// Close a buddy's chat window when the buddy itself goes away.
+pub fn close_chat_for(app: &AppHandle, buddy_label: &str) {
+    if let Some(chat) = app.get_webview_window(&chat_label_for(buddy_label)) {
+        let _ = chat.destroy();
+    }
+}
+
+/// Hide or show open buddy chats together with the crew (fullscreen autohide).
+pub fn set_chats_visible(app: &AppHandle, visible: bool) {
+    for buddy in list() {
+        if let Some(chat) = app.get_webview_window(&chat_label_for(&buddy.id)) {
+            if !visible {
+                let _ = chat.hide();
+            }
+        }
+    }
+}
+
+/// Settings > Companion > Desktop crew: clicking a companion's chip opens (or focuses)
+/// that companion's own chat window. Never closes it, and never focuses the main window.
+#[tauri::command]
+pub async fn buddy_open_chat(app: AppHandle, id: String) -> Result<bool, String> {
+    let chat_label = chat_label_for(&id);
+    if let Some(chat) = app.get_webview_window(&chat_label) {
+        if chat.is_visible().unwrap_or(false) {
+            let _ = chat.show();
+            let _ = chat.set_focus();
+            let _ = chat.emit("buddy-chat-shown", ());
+            return Ok(true);
+        }
+    }
+    toggle_chat_for(&app, &id).await
 }

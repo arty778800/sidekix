@@ -226,6 +226,15 @@ pub struct Settings {
     /// Seconds to keep a warm CLI subprocess alive between turns before reaping it.
     #[serde(default = "default_cli_idle_timeout_secs")]
     pub cli_idle_timeout_secs: u64,
+    /// Phase 2: optional per-provider binary path overrides keyed by flavor.
+    #[serde(default)]
+    pub cli_provider_paths: std::collections::HashMap<String, String>,
+    /// Phase 2: extra arguments for a custom ACP binary (whitespace separated, quotes honoured).
+    #[serde(default)]
+    pub cli_custom_args: String,
+    /// Phase 2: per Desktop Crew companion provider overrides keyed by buddy id. Missing = inherit global.
+    #[serde(default)]
+    pub companion_provider_overrides: std::collections::HashMap<String, String>,
     /// v0.9.5: window melding and stacking (Linux: only on X11). On by default.
     #[serde(default = "yes")]
     pub window_meld: bool,
@@ -300,6 +309,9 @@ impl Default for Settings {
             cli_binary_path: String::new(),
             cli_fallback_to_api: true,
             cli_idle_timeout_secs: DEFAULT_CLI_IDLE_TIMEOUT_SECS,
+            cli_provider_paths: std::collections::HashMap::new(),
+            cli_custom_args: String::new(),
+            companion_provider_overrides: std::collections::HashMap::new(),
             window_meld: true,
         }
     }
@@ -323,6 +335,38 @@ impl Settings {
     /// Chat is answered by the subscription CLI (Grok Build over ACP).
     pub fn subscription_cli_active(&self) -> bool {
         self.effective_provider_mode() == PROVIDER_SUBSCRIPTION_CLI
+    }
+
+    /// Phase 2: resolve which transport answers a chat message.
+    /// `companion_override`: None / "" / "inherit" = follow the global provider mode;
+    /// "api_key", "local", "subscription_cli", or a flavor ("grok" | "claude" | "codex" | "gemini" | "custom").
+    /// Returns (route, flavor) where route is one of PROVIDER_API_KEY / PROVIDER_LOCAL / PROVIDER_SUBSCRIPTION_CLI.
+    pub fn resolve_chat_route(&self, companion_override: Option<&str>) -> (&'static str, String) {
+        let global_flavor = {
+            let f = self.cli_provider.trim().to_ascii_lowercase();
+            if f.is_empty() { DEFAULT_CLI_PROVIDER.to_string() } else { f }
+        };
+        let ov = companion_override.map(|v| v.trim().to_ascii_lowercase()).unwrap_or_default();
+        match ov.as_str() {
+            "" | "inherit" | "global" | "default" => (self.effective_provider_mode(), global_flavor),
+            PROVIDER_API_KEY => (PROVIDER_API_KEY, global_flavor),
+            PROVIDER_LOCAL => (PROVIDER_LOCAL, global_flavor),
+            PROVIDER_SUBSCRIPTION_CLI => {
+                if self.subscription_cli_enabled {
+                    (PROVIDER_SUBSCRIPTION_CLI, global_flavor)
+                } else {
+                    (PROVIDER_API_KEY, global_flavor)
+                }
+            }
+            "grok" | "claude" | "codex" | "gemini" | "custom" => {
+                if self.subscription_cli_enabled {
+                    (PROVIDER_SUBSCRIPTION_CLI, ov)
+                } else {
+                    (PROVIDER_API_KEY, ov)
+                }
+            }
+            _ => (self.effective_provider_mode(), global_flavor),
+        }
     }
 
     /// Chat is answered by the local model.
@@ -373,6 +417,32 @@ impl Settings {
             cli_provider
         };
         self.cli_binary_path = self.cli_binary_path.trim().to_string();
+        self.cli_custom_args = self.cli_custom_args.trim().to_string();
+        self.cli_provider_paths = self
+            .cli_provider_paths
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let flavor = k.trim().to_ascii_lowercase();
+                let v = v.trim().to_string();
+                if v.is_empty() || !matches!(flavor.as_str(), "grok" | "claude" | "codex" | "gemini" | "custom") {
+                    None
+                } else {
+                    Some((flavor, v))
+                }
+            })
+            .collect();
+        self.companion_provider_overrides = self
+            .companion_provider_overrides
+            .into_iter()
+            .filter_map(|(k, v)| {
+                let v = v.trim().to_ascii_lowercase();
+                if k.trim().is_empty() || v.is_empty() || v == "inherit" || v == "global" {
+                    None
+                } else {
+                    Some((k.trim().to_string(), v))
+                }
+            })
+            .collect();
         self.cli_idle_timeout_secs = self.cli_idle_timeout_secs.clamp(30, 86_400);
         let model = self.model.trim();
         self.model = if model.is_empty() {
@@ -1060,6 +1130,78 @@ mod tests {
         assert!(active.subscription_cli_active());
         assert_eq!(active.effective_provider_mode(), PROVIDER_SUBSCRIPTION_CLI);
         assert_eq!(active.cli_idle_timeout_secs, 30);
+    }
+    #[test]
+    fn phase2_settings_backward_compatible_with_phase1_json() {
+        let phase1 = r#"{
+            "providerMode": "subscription_cli",
+            "subscriptionCliEnabled": true,
+            "cliProvider": "grok",
+            "cliBinaryPath": "/Users/artwork/.local/bin/grok",
+            "cliFallbackToApi": true,
+            "cliIdleTimeoutSecs": 600
+        }"#;
+        let s: Settings = serde_json::from_str(phase1).expect("phase1 json parses");
+        let s = s.normalized();
+        assert_eq!(s.provider_mode, PROVIDER_SUBSCRIPTION_CLI);
+        assert!(s.subscription_cli_active());
+        assert_eq!(s.cli_provider, "grok");
+        assert_eq!(s.cli_binary_path, "/Users/artwork/.local/bin/grok");
+        assert_eq!(s.cli_idle_timeout_secs, 600);
+        assert!(s.cli_provider_paths.is_empty());
+        assert!(s.cli_custom_args.is_empty());
+        assert!(s.companion_provider_overrides.is_empty());
+        assert_eq!(s.resolve_chat_route(None), (PROVIDER_SUBSCRIPTION_CLI, "grok".to_string()));
+
+        // Round-trips with camelCase names the UI uses.
+        let json = serde_json::to_value(&s).unwrap();
+        assert!(json.get("cliProviderPaths").is_some());
+        assert!(json.get("cliCustomArgs").is_some());
+        assert!(json.get("companionProviderOverrides").is_some());
+    }
+
+    #[test]
+    fn phase2_per_companion_provider_override_resolution() {
+        let base = Settings {
+            provider_mode: PROVIDER_SUBSCRIPTION_CLI.into(),
+            subscription_cli_enabled: true,
+            cli_provider: "grok".into(),
+            ..Settings::default()
+        }
+        .normalized();
+        // Inherit global.
+        assert_eq!(base.resolve_chat_route(None), (PROVIDER_SUBSCRIPTION_CLI, "grok".to_string()));
+        assert_eq!(base.resolve_chat_route(Some("inherit")), (PROVIDER_SUBSCRIPTION_CLI, "grok".to_string()));
+        // Companion overrides.
+        assert_eq!(base.resolve_chat_route(Some("claude")), (PROVIDER_SUBSCRIPTION_CLI, "claude".to_string()));
+        assert_eq!(base.resolve_chat_route(Some("Codex")), (PROVIDER_SUBSCRIPTION_CLI, "codex".to_string()));
+        assert_eq!(base.resolve_chat_route(Some("custom")).0, PROVIDER_SUBSCRIPTION_CLI);
+        assert_eq!(base.resolve_chat_route(Some("api_key")).0, PROVIDER_API_KEY);
+        assert_eq!(base.resolve_chat_route(Some("local")).0, PROVIDER_LOCAL);
+        assert_eq!(base.resolve_chat_route(Some("nonsense")), (PROVIDER_SUBSCRIPTION_CLI, "grok".to_string()));
+
+        // Global API mode, companion picks Gemini.
+        let api = Settings { provider_mode: PROVIDER_API_KEY.into(), subscription_cli_enabled: true, ..Settings::default() }.normalized();
+        assert_eq!(api.resolve_chat_route(None).0, PROVIDER_API_KEY);
+        assert_eq!(api.resolve_chat_route(Some("gemini")), (PROVIDER_SUBSCRIPTION_CLI, "gemini".to_string()));
+
+        // Feature flag off gates companion CLI overrides too.
+        let gated = Settings { subscription_cli_enabled: false, ..base.clone() }.normalized();
+        assert_eq!(gated.resolve_chat_route(Some("claude")).0, PROVIDER_API_KEY);
+
+        // Normalization drops blank / inherit / unknown-flavor entries.
+        let mut messy = base.clone();
+        messy.companion_provider_overrides.insert("buddy-1".into(), " Claude ".into());
+        messy.companion_provider_overrides.insert("buddy-2".into(), "inherit".into());
+        messy.companion_provider_overrides.insert("buddy-3".into(), "".into());
+        messy.cli_provider_paths.insert("Claude".into(), " /opt/claude ".into());
+        messy.cli_provider_paths.insert("bogus".into(), "/x".into());
+        messy.cli_provider_paths.insert("codex".into(), "  ".into());
+        let clean = messy.normalized();
+        assert_eq!(clean.companion_provider_overrides.get("buddy-1").map(String::as_str), Some("claude"));
+        assert_eq!(clean.companion_provider_overrides.len(), 1);
+        assert_eq!(clean.cli_provider_paths.get("claude").map(String::as_str), Some("/opt/claude"));
+        assert_eq!(clean.cli_provider_paths.len(), 1);
     }
 }
 

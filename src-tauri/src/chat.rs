@@ -51,15 +51,53 @@ pub(crate) struct ProviderModeStatus {
     pub(crate) active_mode: String,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub(crate) reason: Option<String>,
+    /// Phase 2: human label for the header pill ("SuperGrok CLI", "Claude Code", "API Fallback", ...).
+    pub(crate) provider_label: String,
+    /// Phase 2: flavor id when a subscription CLI answered ("grok" | "claude" | ...).
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) provider: Option<String>,
+    /// Phase 2: companion whose override applied, if any.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) companion_id: Option<String>,
 }
+
+pub(crate) fn cli_flavor_label(flavor: &str) -> &'static str {
+    match flavor.trim().to_ascii_lowercase().as_str() {
+        "claude" => "Claude Code",
+        "codex" => "Codex",
+        "gemini" => "Gemini",
+        "custom" => "Custom ACP",
+        _ => "SuperGrok CLI",
+    }
+}
+
+static EMIT_CONTEXT: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, (String, Option<String>)>>> =
+    std::sync::LazyLock::new(Default::default);
 
 fn emit_provider_mode(app: &AppHandle, request_id: u32, active_mode: &str, reason: Option<String>) {
     let _ = app.emit(
         "provider-mode-status",
+        {
+        let (flavor, companion) = EMIT_CONTEXT
+            .lock()
+            .ok()
+            .and_then(|m| m.get(&request_id).cloned())
+            .unwrap_or_else(|| ("grok".to_string(), None));
+        let provider_label = match active_mode {
+            "subscription_cli" => cli_flavor_label(&flavor).to_string(),
+            "api_key_fallback" => "API Fallback".to_string(),
+            "local" => "Local".to_string(),
+            _ => "API".to_string(),
+        };
+        let provider = if active_mode == "subscription_cli" { Some(flavor) } else { None };
         ProviderModeStatus {
             request_id,
             active_mode: active_mode.to_string(),
             reason,
+            provider_label,
+            provider,
+            companion_id: companion,
+        }
         },
     );
 }
@@ -263,12 +301,28 @@ pub async fn ask_grok(
     messages: Vec<IncomingMessage>,
     research: bool,
     context: Option<Vec<crate::tools::ContextFile>>,
+    companion_id: Option<String>,
 ) -> Result<(), String> {
     let settings = settings::load(&app)?.normalized();
-    let local = settings.local_active();
-    let subscription_cli = settings.subscription_cli_active();
+    // Phase 2: a Desktop Crew companion's provider override wins over the global mode.
+    let companion_id = companion_id.filter(|c| !c.trim().is_empty());
+    let companion_override = companion_id
+        .as_ref()
+        .and_then(|id| settings.companion_provider_overrides.get(id).cloned());
+    let (route, flavor) = settings.resolve_chat_route(companion_override.as_deref());
+    let mut settings = settings;
+    if route == settings::PROVIDER_SUBSCRIPTION_CLI {
+        settings.cli_provider = flavor.clone();
+    }
+    if let Ok(mut map) = EMIT_CONTEXT.lock() {
+        map.insert(request_id, (flavor.clone(), companion_id.clone()));
+    }
+    let local = route == settings::PROVIDER_LOCAL
+        && !settings.local_model.trim().is_empty()
+        && !settings.local_base_url.trim().is_empty();
+    let subscription_cli = route == settings::PROVIDER_SUBSCRIPTION_CLI;
     if !local && !subscription_cli {
-        if settings.local_enabled {
+        if route == settings::PROVIDER_LOCAL {
             return Err("Pick a local model in Settings (Local model > Refresh), or turn off \"Use a local model\".".into());
         }
         if settings.api_key.is_empty() {
@@ -328,6 +382,9 @@ pub async fn ask_grok(
     );
     let result = task.await;
     RUNNING.lock().expect("chat").remove(&request_id);
+    if let Ok(mut map) = EMIT_CONTEXT.lock() {
+        map.remove(&request_id);
+    }
     crate::task_perms::on_task_end(&app, &task_id);
     // v0.9.5.2: after a successful request, save a playbook of the window steps that worked and
     // remember site-permission popups the user answered by hand.

@@ -165,11 +165,15 @@ export function BuddyStage() {
           type="button"
           className="orb-hit"
           aria-label={character.name}
-          title={`${character.name} · right-click for options`}
+          title={`${character.name} · click to chat · right-click for options`}
           onPointerEnter={() => setPoke((value) => value + 1)}
           onPointerDown={(event) => {
             if (menu) setMenu(false);
-            beginDragOrClick(event, undefined, () => startDrag());
+            beginDragOrClick(
+              event,
+              () => void invoke("buddy_toggle_chat").catch(() => undefined),
+              () => startDrag(),
+            );
           }}
           onContextMenu={(event) => {
             event.preventDefault();

@@ -72,6 +72,10 @@ interface ChatPopoverProps {
   /** Phase 1 subscription-auth: active provider mode pill shown in the chat header. */
   providerMode?: ActiveProviderMode;
   providerFallbackReason?: string;
+  /** Phase 2: label of the provider that answered (e.g. "Claude Code"). */
+  providerLabel?: string;
+  /** Phase 2: flavor id when a subscription CLI answered. */
+  providerFlavor?: string;
   children: ReactNode;
 }
 
@@ -103,6 +107,8 @@ export function ChatPopover({
   dropActive = false,
   providerMode = "api_key",
   providerFallbackReason,
+  providerLabel,
+  providerFlavor,
   children,
 }: ChatPopoverProps) {
   // Mounted closed first, so the popover has an orb-sized button to unfold from.
@@ -290,31 +296,13 @@ export function ChatPopover({
                   <div className="chat-title-row">
                     <GlassPopoverTitle className="chat-title">Ask Grok</GlassPopoverTitle>
                     <OrbTip
-                      text={
-                        providerMode === "api_key_fallback"
-                          ? `Fell back to xAI API key${providerFallbackReason ? `: ${providerFallbackReason}` : ""}`
-                          : providerMode === "subscription_cli"
-                            ? "Using your SuperGrok subscription via warm Grok Build CLI"
-                            : providerMode === "local"
-                              ? "Using your local OpenAI-compatible model"
-                              : "Using direct xAI API key"
-                      }
+                      text={providerPillTip(providerMode, providerFallbackReason, providerLabel)}
                     >
-                      <span
-                        className={`provider-pill is-${
-                          providerMode === "subscription_cli"
-                            ? "cli"
-                            : providerMode === "api_key_fallback"
-                              ? "fallback"
-                              : providerMode === "local"
-                                ? "local"
-                                : "api"
-                        }`}
-                      >
-                        {providerMode === "subscription_cli"
-                          ? "SuperGrok CLI"
-                          : providerMode === "api_key_fallback"
-                            ? "API Fallback"
+                      <span className={`provider-pill is-${providerPillTone(providerMode, providerFlavor)}`}>
+                        {providerMode === "api_key_fallback"
+                          ? "API Fallback"
+                          : providerMode === "subscription_cli"
+                            ? providerLabel ?? "SuperGrok CLI"
                             : providerMode === "local"
                               ? "Local"
                               : "API"}
@@ -435,3 +423,32 @@ export function ChatPopover({
     </>
   );
 }
+
+/** Phase 2: color tone for the chat header provider pill. */
+function providerPillTone(mode: ActiveProviderMode, flavor?: string): string {
+  if (mode === "api_key_fallback") return "fallback";
+  if (mode === "local") return "local";
+  if (mode === "subscription_cli") {
+    switch (flavor) {
+      case "claude":
+        return "cli is-claude";
+      case "codex":
+        return "cli is-codex";
+      case "gemini":
+        return "cli is-gemini";
+      case "custom":
+        return "cli is-custom";
+      default:
+        return "cli";
+    }
+  }
+  return "api";
+}
+
+function providerPillTip(mode: ActiveProviderMode, reason?: string, label?: string): string {
+  if (mode === "api_key_fallback") return `Fell back to xAI API key${reason ? `: ${reason}` : ""}`;
+  if (mode === "subscription_cli") return `Using your ${label ?? "SuperGrok CLI"} subscription via a warm CLI session`;
+  if (mode === "local") return "Using your local OpenAI-compatible model";
+  return "Using direct xAI API key";
+}
+

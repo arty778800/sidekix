@@ -34,6 +34,8 @@ import {
   clearHistory,
   cliAuthStatus,
   cliRestartWarmSession,
+  listCliProviders,
+  type CliFlavor,
   cliStartLogin,
   effectiveProviderMode,
   errorText,
@@ -247,6 +249,14 @@ function Choice({
   );
 }
 
+const CLI_FLAVORS: { id: CliFlavor; name: string; short: string; title: string }[] = [
+  { id: "grok", name: "Grok", short: "Grok", title: "Grok Build CLI (SuperGrok)" },
+  { id: "claude", name: "Claude Code", short: "Claude", title: "Claude Code" },
+  { id: "codex", name: "Codex", short: "Codex", title: "OpenAI Codex CLI" },
+  { id: "gemini", name: "Gemini", short: "Gemini", title: "Gemini CLI" },
+  { id: "custom", name: "Custom ACP", short: "Custom ACP", title: "Custom ACP agent" },
+];
+
 export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: SettingsFormProps) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [section, setSection] = useState<SectionId>(initialSection ?? "account");
@@ -258,9 +268,17 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
   const [cliBusy, setCliBusy] = useState<"status" | "login" | "restart" | null>(null);
   const [cliMessage, setCliMessage] = useState<string | null>(null);
 
-  const refreshCliStatus = (overridePath?: string) => {
+  const [cliProviders, setCliProviders] = useState<CliAuthStatus[]>([]);
+
+  const refreshCliStatus = (flavor: CliFlavor = "grok") => {
     setCliBusy("status");
-    void cliAuthStatus(overridePath)
+    void listCliProviders()
+      .then((all) => {
+        setCliProviders(all);
+        setCliStatus(all.find((p) => p.provider === flavor) ?? null);
+      })
+      .catch(() => undefined);
+    void cliAuthStatus(undefined, flavor)
       .then((st) => {
         setCliStatus(st);
       })
@@ -272,13 +290,18 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
 
   const selectedProviderMode = settings ? effectiveProviderMode(settings) : "api_key";
   const subscriptionCliEnabled = settings?.subscriptionCliEnabled === true;
-  const cliBinaryPath = settings?.cliBinaryPath ?? "";
+  const rawCliFlavor = (settings?.cliProvider ?? "grok").toLowerCase();
+  const selectedCliFlavor: CliFlavor = (CLI_FLAVORS.some((f) => f.id === rawCliFlavor) ? rawCliFlavor : "grok") as CliFlavor;
+  const selectedFlavorMeta = CLI_FLAVORS.find((f) => f.id === selectedCliFlavor) ?? CLI_FLAVORS[0];
+  const selectedFlavorPath =
+    settings?.cliProviderPaths?.[selectedCliFlavor] ??
+    (selectedCliFlavor === "grok" || selectedCliFlavor === "custom" ? settings?.cliBinaryPath ?? "" : "");
   useEffect(() => {
     if (section === "account" && (subscriptionCliEnabled || selectedProviderMode === "subscription_cli")) {
-      refreshCliStatus(cliBinaryPath);
+      refreshCliStatus(selectedCliFlavor);
     }
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [section, subscriptionCliEnabled, selectedProviderMode]);
+  }, [section, subscriptionCliEnabled, selectedProviderMode, selectedCliFlavor]);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [brainNote, setBrainNote] = useState("");
@@ -439,52 +462,98 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
 
               {selectedProviderMode === "subscription_cli" && subscriptionCliEnabled && (
                 <div className="cli-status-box">
+                  <div className="cli-provider-picker" role="radiogroup" aria-label="Subscription provider">
+                    <span className="set-label">Subscription provider</span>
+                    <div className="cli-provider-grid">
+                      {CLI_FLAVORS.map((flavor) => {
+                        const st = cliProviders.find((p) => p.provider === flavor.id);
+                        const active = selectedCliFlavor === flavor.id;
+                        const badge = !st
+                          ? "…"
+                          : !st.binaryFound
+                            ? "Not installed"
+                            : flavor.id === "custom"
+                              ? st.warmSessionActive
+                                ? "Warm"
+                                : "Found"
+                              : st.signedIn
+                                ? st.warmSessionActive
+                                  ? "Signed in · Warm"
+                                  : "Signed in"
+                                : "Sign in needed";
+                        const tone = !st || !st.binaryFound ? " is-missing" : st.signedIn ? " is-ok" : " is-warn";
+                        return (
+                          <button
+                            key={flavor.id}
+                            type="button"
+                            role="radio"
+                            aria-checked={active}
+                            className={`cli-provider-chip${active ? " is-active" : ""}`}
+                            onClick={() => {
+                              patch({ cliProvider: flavor.id });
+                              setCliMessage(null);
+                            }}
+                          >
+                            <span className="cli-provider-name">{flavor.name}</span>
+                            <span className={`cli-provider-badge${tone}`}>{badge}</span>
+                          </button>
+                        );
+                      })}
+                    </div>
+                  </div>
                   <div className="cli-status-head">
-                    <span className="set-label">Grok Build CLI (SuperGrok)</span>
+                    <span className="set-label">{selectedFlavorMeta.title}</span>
                     <span className={`cli-dot${cliStatus?.binaryFound && cliStatus?.signedIn ? " is-ok" : ""}`}>
                       {cliStatus
                         ? cliStatus.binaryFound
-                          ? cliStatus.signedIn
+                          ? selectedCliFlavor === "custom"
                             ? cliStatus.warmSessionActive
-                              ? `Signed in · Warm (PID ${cliStatus.warmPid ?? "?"})`
-                              : "Signed in · Ready"
-                            : "Installed · Sign in needed"
+                              ? `Found · Warm (PID ${cliStatus.warmPid ?? "?"})`
+                              : "Found · Ready"
+                            : cliStatus.signedIn
+                              ? cliStatus.warmSessionActive
+                                ? `Signed in · Warm (PID ${cliStatus.warmPid ?? "?"})`
+                                : "Signed in · Ready"
+                              : "Installed · Sign in needed"
                           : "CLI not found"
                         : "Checking…"}
                     </span>
                   </div>
                   <p className="set-hint">
-                    {cliStatus?.note ?? "Checking local Grok CLI installation and sign-in status…"}
+                    {cliStatus?.note ?? "Checking local CLI installation and sign-in status…"}
                     {cliStatus?.accountEmail ? ` (${cliStatus.accountEmail})` : ""}
                   </p>
                   {cliStatus?.binaryPath && (
                     <p className="set-hint cli-path-line">Binary: {cliStatus.binaryPath}</p>
                   )}
                   <div className="set-inline-actions">
+                    {selectedCliFlavor !== "custom" && (
+                      <button
+                        type="button"
+                        disabled={cliBusy !== null}
+                        onClick={() => {
+                          const flavor = selectedCliFlavor;
+                          setCliBusy("login");
+                          setCliMessage(null);
+                          void cliStartLogin(selectedFlavorPath, flavor)
+                            .then((res) => {
+                              setCliMessage(res.message);
+                              if (res.url) {
+                                void openUrl(res.url).catch(() => undefined);
+                              }
+                              window.setTimeout(() => refreshCliStatus(flavor), 2000);
+                            })
+                            .catch((err: unknown) => setCliMessage(errorText(err)))
+                            .finally(() => setCliBusy(null));
+                        }}
+                      >
+                        {cliBusy === "login" ? "Starting…" : `Sign in with ${selectedFlavorMeta.short}`}
+                      </button>
+                    )}
                     <button
                       type="button"
                       disabled={cliBusy !== null}
-                      onClick={() => {
-                        setCliBusy("login");
-                        setCliMessage(null);
-                        void cliStartLogin(settings.cliBinaryPath)
-                          .then((res) => {
-                            setCliMessage(res.message);
-                            if (res.url) {
-                              void openUrl(res.url).catch(() => undefined);
-                            }
-                            window.setTimeout(() => refreshCliStatus(settings.cliBinaryPath), 2000);
-                          })
-                          .catch((err: unknown) => setCliMessage(errorText(err)))
-                          .finally(() => setCliBusy(null));
-                      }}
-                    >
-                      {cliBusy === "login" ? "Starting…" : "Sign in with Grok"}
-                    </button>
-                    <button
-                      type="button"
-                      disabled={cliBusy !== null}
-                      onClick={() => refreshCliStatus(settings.cliBinaryPath)}
+                      onClick={() => refreshCliStatus(selectedCliFlavor)}
                     >
                       {cliBusy === "status" ? "Checking…" : "Refresh status"}
                     </button>
@@ -492,12 +561,13 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                       type="button"
                       disabled={cliBusy !== null}
                       onClick={() => {
+                        const flavor = selectedCliFlavor;
                         setCliBusy("restart");
                         setCliMessage(null);
-                        void cliRestartWarmSession()
+                        void cliRestartWarmSession(flavor)
                           .then(() => {
-                            setCliMessage("Warm Grok CLI session restarted.");
-                            refreshCliStatus(settings.cliBinaryPath);
+                            setCliMessage(`Warm ${selectedFlavorMeta.short} session restarted.`);
+                            refreshCliStatus(flavor);
                           })
                           .catch((err: unknown) => setCliMessage(errorText(err)))
                           .finally(() => setCliBusy(null));
@@ -511,14 +581,18 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                     id="cli-fallback-api"
                     checked={settings.cliFallbackToApi !== false}
                     onChange={(checked) => patch({ cliFallbackToApi: checked })}
-                    hint="If the Grok CLI session exits or your SuperGrok pool hits its limit before a reply starts, automatically complete the turn using your saved xAI API key."
+                    hint="If the subscription CLI session exits or hits its usage limit before a reply starts, automatically complete the turn using your saved xAI API key."
                   >
                     Auto-fallback to API key
                   </SettingSwitch>
                   <Field
                     id="cli-binary-path"
-                    label="CLI binary path (optional)"
-                    hint="Leave blank to auto-detect grok on PATH and common install folders."
+                    label={`${selectedFlavorMeta.short} binary path (optional)`}
+                    hint={
+                      selectedCliFlavor === "custom"
+                        ? "Full path to an agent binary that speaks the Agent Client Protocol (ACP) JSON-RPC over stdio."
+                        : `Leave blank to auto-detect ${selectedCliFlavor} on PATH and common install folders.`
+                    }
                   >
                     <input
                       id="cli-binary-path"
@@ -526,11 +600,36 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                       spellCheck={false}
                       autoCapitalize="off"
                       autoCorrect="off"
-                      placeholder="Auto-detect grok"
-                      value={settings.cliBinaryPath ?? ""}
-                      onChange={(event) => patch({ cliBinaryPath: event.target.value })}
+                      placeholder={`Auto-detect ${selectedCliFlavor}`}
+                      value={selectedFlavorPath}
+                      onChange={(event) => {
+                        const value = event.target.value;
+                        if (selectedCliFlavor === "grok") {
+                          patch({ cliBinaryPath: value, cliProviderPaths: { ...(settings.cliProviderPaths ?? {}), grok: value } });
+                        } else {
+                          patch({ cliProviderPaths: { ...(settings.cliProviderPaths ?? {}), [selectedCliFlavor]: value } });
+                        }
+                      }}
                     />
                   </Field>
+                  {selectedCliFlavor === "custom" && (
+                    <Field
+                      id="cli-custom-args"
+                      label="Custom ACP arguments"
+                      hint="Arguments passed to the custom ACP binary, e.g. --acp. Quote values that contain spaces."
+                    >
+                      <input
+                        id="cli-custom-args"
+                        type="text"
+                        spellCheck={false}
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        placeholder="--acp"
+                        value={settings.cliCustomArgs ?? ""}
+                        onChange={(event) => patch({ cliCustomArgs: event.target.value })}
+                      />
+                    </Field>
+                  )}
                   <p className="set-hint">Voice (STT/TTS) still uses your xAI API key for now.</p>
                 </div>
               )}

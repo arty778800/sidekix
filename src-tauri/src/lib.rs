@@ -220,6 +220,11 @@ pub fn run() {
                 buddies::on_destroyed(window.app_handle(), window.label());
             }
             if let WindowEvent::CloseRequested { api, .. } = event {
+                if buddies::is_buddy_chat(window.label()) {
+                    api.prevent_close();
+                    let _ = window.hide();
+                    return;
+                }
                 if window.label() != "main" {
                     return;
                 }
@@ -272,6 +277,13 @@ pub fn run() {
             acp_cli::cli_auth_status,
             acp_cli::cli_start_login,
             acp_cli::cli_restart_warm_session,
+            acp_cli::list_cli_providers,
+            buddies::buddy_provider_overrides,
+            buddies::buddy_set_provider_override,
+            buddies::buddy_toggle_chat,
+            buddies::buddy_open_chat,
+            buddies::buddy_chat_hide,
+            buddies::buddy_chat_info,
             voice::transcribe,
             voice::speak,
             files::read_drop,

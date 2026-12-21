@@ -79,6 +79,12 @@ export interface Settings {
   cliFallbackToApi?: boolean;
   /** Idle timeout in seconds for the warm CLI process (default 900). */
   cliIdleTimeoutSecs?: number;
+  /** Phase 2: per-provider binary path overrides keyed by flavor ("grok" | "claude" | "codex" | "gemini" | "custom"). */
+  cliProviderPaths?: Record<string, string>;
+  /** Phase 2: extra arguments for a custom ACP binary. */
+  cliCustomArgs?: string;
+  /** Phase 2: per Desktop Crew companion provider overrides keyed by buddy id. */
+  companionProviderOverrides?: Record<string, string>;
   /** v0.9.5: window melding and stacking (default on; Linux needs X11). */
   windowMeld?: boolean;
 }
@@ -484,6 +490,8 @@ export async function askGrok(
     onOutput?: (doc: ToolOutput) => void;
     onPreview?: (preview: LivePreviewPayload) => void;
     onProgress?: (progress: ChatProgress) => void;
+    /** Phase 2: Desktop Crew companion whose provider override applies to this message. */
+    companionId?: string | null;
   },
 ): Promise<void> {
   const stops: UnlistenFn[] = [];
@@ -525,7 +533,7 @@ export async function askGrok(
     }),
   );
   try {
-    await invoke("ask_grok", { requestId, messages, research, context: tools?.context ?? [] });
+    await invoke("ask_grok", { requestId, messages, research, context: tools?.context ?? [], companionId: tools?.companionId ?? null });
   } finally {
     stops.forEach((stop) => stop());
   }
@@ -572,7 +580,13 @@ export interface ProviderModeStatus {
   requestId: number;
   activeMode: ActiveProviderMode;
   reason?: string;
+  /** Phase 2: header pill label, e.g. "Claude Code". */
+  providerLabel?: string;
+  provider?: string;
+  companionId?: string;
 }
+
+export type CliFlavor = "grok" | "claude" | "codex" | "gemini" | "custom";
 
 export interface CliAuthStatus {
   provider: string;
@@ -583,6 +597,9 @@ export interface CliAuthStatus {
   warmSessionActive: boolean;
   warmPid: number | null;
   note: string;
+  /** Phase 2 */
+  label?: string;
+  supportsLogin?: boolean;
 }
 
 export interface CliLoginResult {
@@ -601,14 +618,29 @@ export function effectiveProviderMode(settings: Pick<Settings, "providerMode" | 
   return "api_key";
 }
 
-export function cliAuthStatus(binaryPath?: string): Promise<CliAuthStatus> {
-  return invoke<CliAuthStatus>("cli_auth_status", { binaryPath: binaryPath ?? null });
+export function cliAuthStatus(binaryPath?: string, flavor?: CliFlavor): Promise<CliAuthStatus> {
+  return invoke<CliAuthStatus>("cli_auth_status", { binaryPath: binaryPath ?? null, flavor: flavor ?? null });
 }
 
-export function cliStartLogin(binaryPath?: string): Promise<CliLoginResult> {
-  return invoke<CliLoginResult>("cli_start_login", { binaryPath: binaryPath ?? null });
+export function cliStartLogin(binaryPath?: string, flavor?: CliFlavor): Promise<CliLoginResult> {
+  return invoke<CliLoginResult>("cli_start_login", { binaryPath: binaryPath ?? null, flavor: flavor ?? null });
 }
 
-export function cliRestartWarmSession(): Promise<void> {
-  return invoke<void>("cli_restart_warm_session");
+export function cliRestartWarmSession(flavor?: CliFlavor): Promise<void> {
+  return invoke<void>("cli_restart_warm_session", { flavor: flavor ?? null });
+}
+
+/** Phase 2: status of all five subscription providers. */
+export function listCliProviders(): Promise<CliAuthStatus[]> {
+  return invoke<CliAuthStatus[]>("list_cli_providers");
+}
+
+export type CompanionProvider = "api_key" | "local" | CliFlavor;
+
+export function buddyProviderOverrides(): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>("buddy_provider_overrides");
+}
+
+export function buddySetProviderOverride(id: string, provider: string | null): Promise<Record<string, string>> {
+  return invoke<Record<string, string>>("buddy_set_provider_override", { id, provider });
 }

@@ -202,6 +202,8 @@ export default function App() {
   const [glassShape, setGlassShape] = useState<"drops" | "egg">("drops");
   const [providerMode, setProviderMode] = useState<ActiveProviderMode>("api_key");
   const [providerFallbackReason, setProviderFallbackReason] = useState<string | undefined>(undefined);
+  const [providerLabel, setProviderLabel] = useState<string | undefined>(undefined);
+  const [providerFlavor, setProviderFlavor] = useState<string | undefined>(undefined);
   const [skin, setSkin] = useState(DEFAULT_CHARACTER);
   const skinRef = useRef(skin);
   skinRef.current = skin;
@@ -1455,6 +1457,8 @@ export default function App() {
       if (!active) return;
       setProviderMode(event.payload.activeMode);
       setProviderFallbackReason(event.payload.reason);
+      setProviderLabel(event.payload.providerLabel);
+      setProviderFlavor(event.payload.provider);
     }).then((stop) => {
       if (active) unlisten = stop;
       else stop();
@@ -1898,6 +1902,8 @@ export default function App() {
           dropActive={dropActive}
           providerMode={providerMode}
           providerFallbackReason={providerFallbackReason}
+          providerLabel={providerLabel}
+          providerFlavor={providerFlavor}
           tabs={tabIds.map((id) => ({ id, title: tabTitle(id) }))}
           activeTab={activeTab}
           settingsOpen={settingsOpen}

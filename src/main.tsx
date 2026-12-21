@@ -8,6 +8,7 @@ import { OfferView } from "./OfferView";
 import { PickView } from "./PickView";
 import { MeldView } from "./MeldView";
 import { BuddyStage } from "./BuddyStage";
+import { BuddyChat } from "./BuddyChat";
 import "./frameCap";
 import "./styles.css";
 
@@ -18,6 +19,6 @@ const label = getCurrentWindow().label;
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {label === "snip" ? <SnipView /> : label === "tip" ? <TipView /> : label === "offer" ? <OfferView /> : label === "pick" ? <PickView /> : label === "meld" ? <MeldView /> : label.startsWith("buddy-") ? <BuddyStage /> : <App />}
+    {label === "snip" ? <SnipView /> : label === "tip" ? <TipView /> : label === "offer" ? <OfferView /> : label === "pick" ? <PickView /> : label === "meld" ? <MeldView /> : label.startsWith("buddychat-") ? <BuddyChat /> : label.startsWith("buddy-") ? <BuddyStage /> : <App />}
   </React.StrictMode>,
 );

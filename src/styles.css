@@ -5118,3 +5118,238 @@ html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
   outline: none;
   box-shadow: none;
 }
+
+
+/* ---- Libraries.dev border-beam look, GPU-composited (SpectrumBorder.tsx) ----
+   Oversized square gradient layers spin with transform only; rounded clips mask them to the
+   panel edge. No filter: blur(), no animated @property, no script loop. */
+.spectrum-border.beam-border {
+  overflow: visible;
+  pointer-events: none;
+  opacity: 0;
+  transition: opacity 420ms ease;
+  contain: layout style paint;
+  container-type: size;
+}
+.beam-border[data-active="1"] {
+  opacity: 1;
+  transition: opacity 600ms ease;
+}
+.beam-border > div {
+  position: absolute;
+  inset: 0;
+  border-radius: inherit;
+  pointer-events: none;
+}
+/* Resting edge: faint dark-glass hairline all the way round. */
+.beam-border .bb-hairline {
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.1);
+}
+/* Glow band: from the rim inward, pre-feathered by the mask's soft alpha ramp (no blur). */
+.beam-border .bb-glow-clip {
+  overflow: hidden;
+  border-radius: var(--panel-radius, 22px);
+  -webkit-mask-image:
+    linear-gradient(to bottom, #000 0, rgba(0, 0, 0, 0.55) 7px, rgba(0, 0, 0, 0.18) 16px, transparent 30px, transparent calc(100% - 30px), rgba(0, 0, 0, 0.18) calc(100% - 16px), rgba(0, 0, 0, 0.55) calc(100% - 7px), #000 100%),
+    linear-gradient(to right, #000 0, rgba(0, 0, 0, 0.55) 7px, rgba(0, 0, 0, 0.18) 16px, transparent 30px, transparent calc(100% - 30px), rgba(0, 0, 0, 0.18) calc(100% - 16px), rgba(0, 0, 0, 0.55) calc(100% - 7px), #000 100%);
+  -webkit-mask-composite: source-over;
+  mask-image:
+    linear-gradient(to bottom, #000 0, rgba(0, 0, 0, 0.55) 7px, rgba(0, 0, 0, 0.18) 16px, transparent 30px, transparent calc(100% - 30px), rgba(0, 0, 0, 0.18) calc(100% - 16px), rgba(0, 0, 0, 0.55) calc(100% - 7px), #000 100%),
+    linear-gradient(to right, #000 0, rgba(0, 0, 0, 0.55) 7px, rgba(0, 0, 0, 0.18) 16px, transparent 30px, transparent calc(100% - 30px), rgba(0, 0, 0, 0.18) calc(100% - 16px), rgba(0, 0, 0, 0.55) calc(100% - 7px), #000 100%);
+  mask-composite: add;
+  opacity: var(--bb-glow, 0.8);
+  transition: opacity 600ms ease;
+}
+/* Crisp core: 2.5 px stroke on the rim. */
+.beam-border .bb-core-clip {
+  overflow: hidden;
+  border-radius: var(--panel-radius, 22px);
+  padding: 2.5px;
+  -webkit-mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  -webkit-mask-composite: xor;
+  mask: linear-gradient(#fff 0 0) content-box, linear-gradient(#fff 0 0);
+  mask-composite: exclude;
+  opacity: var(--bb-core, 0.92);
+  transition: opacity 600ms ease;
+}
+/* Spinning square, big enough to cover the panel corners at any rotation angle. */
+.beam-border .bb-spin {
+  position: absolute;
+  left: 50%;
+  top: 50%;
+  width: 1700px;
+  height: 1700px;
+  width: 150cqmax;
+  height: 150cqmax;
+  inset: auto;
+  border-radius: 0;
+  pointer-events: none;
+  transform: translate3d(-50%, -50%, 0) rotate(0deg) translateZ(0);
+  backface-visibility: hidden;
+  will-change: transform;
+}
+.beam-border[data-active="1"] .bb-spin {
+  animation: bb-rotate var(--bb-orbit, 7s) linear infinite;
+}
+.beam-border[data-active="0"] .bb-spin {
+  animation-play-state: paused;
+}
+@keyframes bb-rotate {
+  from { transform: translate3d(-50%, -50%, 0) rotate(0deg) translateZ(0); }
+  to { transform: translate3d(-50%, -50%, 0) rotate(360deg) translateZ(0); }
+}
+/* Two chasing neon arcs, soft heads and tails, clean dark gaps between them. */
+.beam-border .bb-core {
+  background: conic-gradient(
+    from 0deg,
+    rgba(34, 243, 255, 0) 0deg,
+    rgba(34, 243, 255, 0.55) 10deg,
+    #22f3ff 22deg,
+    #5b7cff 36deg,
+    #b05cff 50deg,
+    #ff42b3 64deg,
+    #ffc83d 76deg,
+    rgba(255, 232, 170, 0.95) 82deg,
+    rgba(255, 200, 61, 0.35) 92deg,
+    rgba(255, 200, 61, 0) 104deg,
+    transparent 112deg,
+    transparent 180deg,
+    rgba(34, 243, 255, 0) 180deg,
+    rgba(34, 243, 255, 0.55) 190deg,
+    #22f3ff 202deg,
+    #5b7cff 216deg,
+    #b05cff 230deg,
+    #ff42b3 244deg,
+    #ffc83d 256deg,
+    rgba(255, 232, 170, 0.95) 262deg,
+    rgba(255, 200, 61, 0.35) 272deg,
+    rgba(255, 200, 61, 0) 284deg,
+    transparent 292deg,
+    transparent 360deg
+  );
+}
+/* Glow: the same two arcs, wider and softer. */
+.beam-border .bb-glow {
+  background: conic-gradient(
+    from 0deg,
+    rgba(34, 243, 255, 0) 0deg,
+    rgba(34, 243, 255, 0.5) 14deg,
+    rgba(34, 243, 255, 0.9) 26deg,
+    rgba(91, 124, 255, 0.9) 38deg,
+    rgba(176, 92, 255, 0.9) 52deg,
+    rgba(255, 66, 179, 0.9) 66deg,
+    rgba(255, 200, 61, 0.85) 80deg,
+    rgba(255, 200, 61, 0.3) 96deg,
+    rgba(255, 200, 61, 0) 112deg,
+    transparent 180deg,
+    rgba(34, 243, 255, 0) 180deg,
+    rgba(34, 243, 255, 0.5) 194deg,
+    rgba(34, 243, 255, 0.9) 206deg,
+    rgba(91, 124, 255, 0.9) 218deg,
+    rgba(176, 92, 255, 0.9) 232deg,
+    rgba(255, 66, 179, 0.9) 246deg,
+    rgba(255, 200, 61, 0.85) 260deg,
+    rgba(255, 200, 61, 0.3) 276deg,
+    rgba(255, 200, 61, 0) 292deg,
+    transparent 360deg
+  );
+}
+/* Speaking: warm, lively breathing on the glow (opacity only). */
+.beam-border[data-state="speaking"][data-active="1"] .bb-glow-clip {
+  animation: bb-breathe 1.3s ease-in-out infinite;
+}
+@keyframes bb-breathe {
+  0%, 100% { opacity: calc(var(--bb-glow, 1) * 0.78); }
+  50% { opacity: var(--bb-glow, 1); }
+}
+@media (prefers-reduced-motion: reduce) {
+  .beam-border[data-active="1"] .bb-spin,
+  .beam-border[data-state="speaking"][data-active="1"] .bb-glow-clip {
+    animation: none !important;
+  }
+}
+
+/* ---- Libraries.dev distortion-waves style chat-open sheen, GPU-composited (DistortionWavePop.tsx) ----
+   Overlay only: the chat content is never filtered. transform + opacity keyframes only. */
+.dw-pop {
+  position: absolute;
+  inset: 0;
+  z-index: 3;
+  border-radius: inherit;
+  overflow: hidden;
+  pointer-events: none;
+  visibility: hidden;
+  contain: layout style paint;
+}
+.dw-pop.is-running {
+  visibility: visible;
+}
+.dw-sheen,
+.dw-rim {
+  position: absolute;
+  pointer-events: none;
+  opacity: 0;
+  backface-visibility: hidden;
+  will-change: transform, opacity;
+}
+/* Pre-feathered iridescent band: soft radial colour pools fading to transparent at every edge. */
+.dw-sheen {
+  left: -10%;
+  right: -10%;
+  top: 0;
+  height: 46%;
+  background:
+    radial-gradient(ellipse 46% 58% at 14% 52%, rgba(255, 201, 21, 0.8), rgba(255, 201, 21, 0) 72%),
+    radial-gradient(ellipse 44% 56% at 34% 46%, rgba(255, 122, 182, 0.82), rgba(255, 122, 182, 0) 72%),
+    radial-gradient(ellipse 44% 58% at 52% 54%, rgba(180, 60, 235, 0.8), rgba(180, 60, 235, 0) 72%),
+    radial-gradient(ellipse 44% 56% at 70% 46%, rgba(140, 150, 255, 0.82), rgba(140, 150, 255, 0) 72%),
+    radial-gradient(ellipse 46% 58% at 88% 52%, rgba(90, 205, 255, 0.82), rgba(90, 205, 255, 0) 72%),
+    linear-gradient(to bottom, rgba(255, 255, 255, 0) 0%, rgba(255, 255, 255, 0.16) 50%, rgba(255, 255, 255, 0) 100%);
+  -webkit-mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 70%, transparent 100%);
+  mask-image: linear-gradient(to bottom, transparent 0%, #000 30%, #000 70%, transparent 100%);
+  mix-blend-mode: screen;
+}
+/* Up: panel grows from its bottom edge, so the sheen rises from the bottom. */
+.dw-pop[data-dir="up"] .dw-sheen { transform: translate3d(0, 240%, 0) scaleY(0.8); }
+.dw-pop[data-dir="up"].is-running .dw-sheen { animation: dw-rise 480ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+@keyframes dw-rise {
+  0% { transform: translate3d(0, 240%, 0) scaleY(0.8); opacity: 0; }
+  14% { opacity: 0.95; }
+  62% { opacity: 0.8; }
+  100% { transform: translate3d(0, -130%, 0) scaleY(1.15); opacity: 0; }
+}
+/* Down: panel grows from its top edge, sheen sweeps downward. */
+.dw-pop[data-dir="down"] .dw-sheen { transform: translate3d(0, -130%, 0) scaleY(0.8); }
+.dw-pop[data-dir="down"].is-running .dw-sheen { animation: dw-fall 480ms cubic-bezier(0.16, 1, 0.3, 1) both; }
+@keyframes dw-fall {
+  0% { transform: translate3d(0, -130%, 0) scaleY(0.8); opacity: 0; }
+  14% { opacity: 0.95; }
+  62% { opacity: 0.8; }
+  100% { transform: translate3d(0, 240%, 0) scaleY(1.15); opacity: 0; }
+}
+/* Iridescent glass-edge shimmer that lingers briefly as the panel settles. */
+.dw-rim {
+  inset: 0;
+  border-radius: inherit;
+  box-shadow:
+    inset 0 0 0 1.5px rgba(255, 255, 255, 0.5),
+    inset 0 0 22px 2px rgba(180, 120, 255, 0.5),
+    inset 0 0 48px 6px rgba(90, 200, 255, 0.26);
+  background:
+    radial-gradient(60% 28% at 0% 100%, rgba(235, 100, 160, 0.34), rgba(235, 100, 160, 0) 70%),
+    radial-gradient(60% 28% at 100% 0%, rgba(127, 217, 238, 0.32), rgba(127, 217, 238, 0) 70%),
+    radial-gradient(70% 24% at 50% 0%, rgba(180, 40, 230, 0.22), rgba(180, 40, 230, 0) 70%),
+    radial-gradient(70% 24% at 50% 100%, rgba(255, 201, 21, 0.18), rgba(255, 201, 21, 0) 70%);
+}
+.dw-pop.is-running .dw-rim {
+  animation: dw-rim 740ms cubic-bezier(0.16, 1, 0.3, 1) both;
+}
+@keyframes dw-rim {
+  0% { opacity: 0; }
+  30% { opacity: 1; }
+  60% { opacity: 0.7; }
+  100% { opacity: 0; }
+}
+@media (prefers-reduced-motion: reduce) {
+  .dw-pop { display: none !important; }
+}

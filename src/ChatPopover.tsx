@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointerEvent, type ReactNode } from "react";
 import { LayoutGroup, AnimatePresence, motion } from "motion/react";
 import { SpectrumBorder, type BorderState } from "@/components/orb/SpectrumBorder";
+import { DistortionWavePop } from "./DistortionWavePop";
 import { OrbTip } from "./OrbTip";
 import { GrainGlow } from "@/components/GrainGlow";
 import { AmbientBackground, type AmbientShape } from "@/components/AmbientBackground";
@@ -364,6 +365,7 @@ export function ChatPopover({
                 </div>
               </div>
             )}
+            <DistortionWavePop open={showPopover && !hidden} />
             <SpectrumBorder active={showPopover && !hidden} state={borderState} />
             {up ? (
               <>

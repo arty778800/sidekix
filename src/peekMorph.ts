@@ -18,17 +18,19 @@ import type { Character } from "./characters/registry";
 const SLOT_FOOT = 152;
 /** Share of the companion left showing above the panel's top border at rest. */
 const SHOW_FRACTION = 0.85;
-const RISE_MS = 380;
+const RISE_MS = 440;
 const HOLD_MS = 120;
 const PLOP_MS = 360;
-const CLOSE_MS = 200;
-/** Panel open: uniform scale + lift + fade, ~360 ms. */
-const OPEN_MS = 360;
-const OPEN_SCALE = 0.92;
-const LIFT_PX = 16;
-/** Panel close: uniform scale + small drift toward the companion + fade, ~200 ms. */
-const CLOSE_SCALE = 0.94;
-const CLOSE_LIFT = 10 / 16;
+const CLOSE_MS = 300;
+/** Panel open: uniform jelly-spring scale + lift + fade, ~440 ms. */
+const OPEN_MS = 440;
+const OPEN_SCALE = 0.76;
+const LIFT_PX = 26;
+/** Panel close: UI clears first, then a steep uniform collapse toward the companion, done by ~280 ms. */
+const CLOSE_DELAY_MS = 40;
+const CLOSE_COLLAPSE_MS = 240;
+const CLOSE_SCALE = 0.72;
+const CLOSE_LIFT = 22 / 26;
 /** Gap kept between his feet and the panel's moving top edge while rising. */
 const FEET_GAP = 3;
 
@@ -65,9 +67,9 @@ function cubicBezier(x1: number, y1: number, x2: number, y2: number) {
   };
 }
 /** Open: subtle spring-like settle (cubic-bezier(0.22, 1.06, 0.36, 1)). */
-const easeOpen = cubicBezier(0.22, 1.06, 0.36, 1);
+const easeOpen = cubicBezier(0.2, 1.16, 0.32, 1);
 /** Close: quick ease-in (cubic-bezier(0.4, 0, 0.85, 0.6)). */
-const easeClose = cubicBezier(0.4, 0, 0.85, 0.6);
+const easeClose = cubicBezier(0.55, 0.05, 0.85, 0.18);
 /** Lift offset: toward the companion. Up-opening chat has him below the panel, so +y. */
 function lift(up: boolean, k: number) {
   return (up ? 1 : -1) * LIFT_PX * k;
@@ -298,7 +300,8 @@ export function usePeekMorph(chat: boolean, open: boolean, character: Character)
       const start = performance.now();
       const close = (now: number) => {
         const t = clamp((now - start) / CLOSE_MS, 0, 1);
-        const e = easeClose(t);
+        const tc = clamp((now - start - CLOSE_DELAY_MS) / CLOSE_COLLAPSE_MS, 0, 1);
+        const e = easeClose(tc);
         setPanel(lerp(sFrom, CLOSE_SCALE, e), lerp(tyFrom, lift(up, CLOSE_LIFT), e), lerp(opFrom, 0, e));
         const s = lerp(from, 0, easeInOutCubic(t));
         shift.current = s;

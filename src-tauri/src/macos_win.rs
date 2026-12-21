@@ -1593,6 +1593,11 @@ pub fn release_all_input() {
 }
 
 /// True while the physical Escape key is held down (kVK_Escape = 53).
+/// True while a physical key is held down (macOS virtual key code).
+pub fn key_down(key: u16) -> bool {
+    unsafe { CGEventSourceKeyState(K_CG_EVENT_SOURCE_COMBINED, key) != 0 }
+}
+
 pub fn escape_down() -> bool {
     unsafe { CGEventSourceKeyState(K_CG_EVENT_SOURCE_COMBINED, 53) != 0 }
 }

@@ -522,7 +522,7 @@ fn install(app: tauri::AppHandle) -> Result<(), String> {
                         log(&app_for_loop, &format!("another key during {}: push-to-talk cancelled", BARE_NAMES[i as usize]));
                         if !SUSPENDED.load(std::sync::atomic::Ordering::SeqCst) {
                             use tauri::Emitter;
-                            let _ = app_for_loop.emit_to(crate::buddies::ptt_chat(&app_for_loop, false), "ptt-cancel", true);
+                            let _ = app_for_loop.emit_to(crate::buddies::ptt_cancelled(&app_for_loop), "ptt-cancel", true);
                         }
                     }
                 }
@@ -722,7 +722,7 @@ fn emit(app: &tauri::AppHandle, effect: TalkEffect) {
         }
         TalkEffect::Cancel => {
             log(app, "-> ptt cancel");
-            let _ = app.emit_to(crate::buddies::ptt_chat(app, false), "ptt-cancel", true);
+            let _ = app.emit_to(crate::buddies::ptt_cancelled(app), "ptt-cancel", true);
         }
         TalkEffect::None => {}
     }

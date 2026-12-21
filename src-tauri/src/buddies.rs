@@ -805,20 +805,229 @@ pub fn active_chat(app: &AppHandle) -> String {
 
 static PTT_TARGET: Mutex<String> = Mutex::new(String::new());
 
-/// Push-to-talk: the press picks the chat, the release and cancel go to the same chat.
+/// Push-to-talk session: which chat records (the one picked on press) and which chat is
+/// currently selected (arrows move it while the key is held). The recorder keeps the
+/// microphone for the whole hold, so switching never drops audio; on release the
+/// transcript is handed to the selected chat.
+struct PttSession {
+    active: bool,
+    recorder: String,
+    target: String,
+}
+
+static PTT: Mutex<PttSession> = Mutex::new(PttSession { active: false, recorder: String::new(), target: String::new() });
+/// The chat picked by the last push-to-talk hold (after any arrow switches); the default next time.
+static PTT_LAST: Mutex<String> = Mutex::new(String::new());
+
+/// Sidekix chat windows left to right on screen: ("label", center x).
+fn chats_left_to_right(app: &AppHandle) -> Vec<(String, f64)> {
+    let mut list: Vec<(String, f64)> = app
+        .webview_windows()
+        .into_iter()
+        .filter(|(label, w)| usable_chat(app, label) && w.is_visible().unwrap_or(false))
+        .filter_map(|(label, w)| {
+            let pos = w.outer_position().ok()?;
+            let size = w.outer_size().ok()?;
+            Some((label, pos.x as f64 + size.width as f64 / 2.0))
+        })
+        .collect();
+    list.sort_by(|a, b| a.1.partial_cmp(&b.1).unwrap_or(std::cmp::Ordering::Equal).then(a.0.cmp(&b.0)));
+    list
+}
+
+/// The Sidekix chat window under the mouse cursor, if any.
+fn hovered_chat(app: &AppHandle) -> Option<String> {
+    let cursor = app.cursor_position().ok()?;
+    for (label, w) in app.webview_windows() {
+        if !usable_chat(app, &label) || !w.is_visible().unwrap_or(false) {
+            continue;
+        }
+        let (Ok(pos), Ok(size)) = (w.outer_position(), w.outer_size()) else { continue };
+        let (x0, y0) = (pos.x as f64, pos.y as f64);
+        if cursor.x >= x0 && cursor.x < x0 + size.width as f64 && cursor.y >= y0 && cursor.y < y0 + size.height as f64 {
+            return Some(label);
+        }
+    }
+    None
+}
+
+/// Pure selection rule, unit tested below.
+/// 1. a focused Sidekix chat, 2. the chat under the mouse, 3. the last push-to-talk chat,
+/// 4. the last focused chat, 5. main.
+fn choose_ptt_target(focused: Option<&str>, hovered: Option<&str>, last_ptt: &str, last_focus: &str, usable: &dyn Fn(&str) -> bool) -> String {
+    if let Some(f) = focused.filter(|l| usable(l)) {
+        return f.to_string();
+    }
+    if let Some(h) = hovered.filter(|l| usable(l)) {
+        return h.to_string();
+    }
+    if !last_ptt.is_empty() && usable(last_ptt) {
+        return last_ptt.to_string();
+    }
+    if !last_focus.is_empty() && usable(last_focus) {
+        return last_focus.to_string();
+    }
+    "main".into()
+}
+
+/// Next chat in screen order, wrapping around. dir = -1 (left) or +1 (right).
+fn step_target(order: &[String], current: &str, dir: i32) -> Option<String> {
+    if order.len() < 2 {
+        return None;
+    }
+    let n = order.len() as i32;
+    let i = order.iter().position(|l| l == current).map(|i| i as i32).unwrap_or(0);
+    Some(order[(i + dir).rem_euclid(n) as usize].clone())
+}
+
+fn pick_ptt_target(app: &AppHandle) -> String {
+    let focused = app
+        .webview_windows()
+        .into_iter()
+        .find(|(label, w)| (label == "main" || is_buddy(label)) && w.is_focused().unwrap_or(false) && usable_chat(app, label))
+        .map(|(label, _)| label);
+    let hovered = hovered_chat(app);
+    let last_ptt = PTT_LAST.lock().map(|t| t.clone()).unwrap_or_default();
+    let last_focus = ACTIVE_CHAT.lock().map(|a| a.clone()).unwrap_or_default();
+    choose_ptt_target(focused.as_deref(), hovered.as_deref(), &last_ptt, &last_focus, &|l| usable_chat(app, l))
+}
+
+/// Push-to-talk: the press picks ONE chat (focused, else hovered, else last used, else main).
+/// The release goes to the chat that started recording; that chat hands the transcript on
+/// to the selected chat if arrows moved the selection.
 pub fn ptt_chat(app: &AppHandle, pressed: bool) -> String {
     if pressed {
-        let target = active_chat(app);
-        if let Ok(mut t) = PTT_TARGET.lock() {
-            *t = target.clone();
+        let target = pick_ptt_target(app);
+        if let Ok(mut s) = PTT.lock() {
+            s.active = true;
+            s.recorder = target.clone();
+            s.target = target.clone();
         }
+        crate::rshift::log(app, &format!("ptt target: {target}"));
+        ptt_arrows::watch(app);
         return target;
     }
-    let stored = PTT_TARGET.lock().map(|t| t.clone()).unwrap_or_default();
-    if !stored.is_empty() && usable_chat(app, &stored) {
-        stored
+    ptt_arrows::stop();
+    let mut recorder = String::new();
+    let mut target = String::new();
+    if let Ok(mut s) = PTT.lock() {
+        s.active = false;
+        recorder = std::mem::take(&mut s.recorder);
+        target = std::mem::take(&mut s.target);
+    }
+    if !target.is_empty() && usable_chat(app, &target) {
+        if let Ok(mut last) = PTT_LAST.lock() {
+            *last = target;
+        }
+    }
+    if !recorder.is_empty() && usable_chat(app, &recorder) {
+        recorder
     } else {
         "main".into()
+    }
+}
+
+/// Push-to-talk cancelled (another key during the hold): forget the session, tell the
+/// selected chat to drop its listening look if arrows moved away from the recorder.
+pub fn ptt_cancelled(app: &AppHandle) -> String {
+    ptt_arrows::stop();
+    let (recorder, target) = if let Ok(mut s) = PTT.lock() {
+        s.active = false;
+        (std::mem::take(&mut s.recorder), std::mem::take(&mut s.target))
+    } else {
+        (String::new(), String::new())
+    };
+    if !target.is_empty() && target != recorder && usable_chat(app, &target) {
+        let _ = app.emit_to(target.as_str(), "ptt-unselect", ());
+    }
+    if !recorder.is_empty() && usable_chat(app, &recorder) {
+        recorder
+    } else {
+        "main".into()
+    }
+}
+
+/// Left/Right arrow while push-to-talk is held: move the selection one chat left/right.
+pub fn ptt_step(app: &AppHandle, dir: i32) {
+    let order: Vec<String> = chats_left_to_right(app).into_iter().map(|(l, _)| l).collect();
+    let (old, new) = {
+        let Ok(mut s) = PTT.lock() else { return };
+        if !s.active {
+            return;
+        }
+        let Some(next) = step_target(&order, &s.target, dir) else { return };
+        if next == s.target {
+            return;
+        }
+        let old = std::mem::replace(&mut s.target, next.clone());
+        (old, next)
+    };
+    crate::rshift::log(app, &format!("ptt arrow {} -> {new}", if dir < 0 { "left" } else { "right" }));
+    let _ = app.emit_to(old.as_str(), "ptt-unselect", ());
+    let _ = app.emit_to(new.as_str(), "ptt-select", ());
+}
+
+/// Which chat should get the transcript: the chat selected when the key was released,
+/// unless that is the recorder itself (then empty = handle it here).
+#[tauri::command]
+pub fn ptt_selected(app: AppHandle, window: tauri::WebviewWindow) -> String {
+    let target = PTT_LAST.lock().map(|t| t.clone()).unwrap_or_default();
+    if target.is_empty() || !usable_chat(&app, &target) || target == window.label() {
+        String::new()
+    } else {
+        target
+    }
+}
+
+/// The recording chat hands its transcript to the chat selected at release.
+#[tauri::command]
+pub fn ptt_deliver(app: AppHandle, target: String, text: String) -> Result<(), String> {
+    if !usable_chat(&app, &target) {
+        return Err("that sidekick is gone".into());
+    }
+    crate::rshift::log(&app, &format!("ptt voice delivered to {target}"));
+    app.emit_to(target.as_str(), "ptt-voice", text).map_err(|e| e.to_string())
+}
+
+/// macOS: while push-to-talk is held, poll the Left/Right arrow keys (no event tap needed, and
+/// nothing is intercepted, so arrows work normally when push-to-talk is not held).
+mod ptt_arrows {
+    use super::*;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    static WATCHING: AtomicBool = AtomicBool::new(false);
+
+    #[cfg(target_os = "macos")]
+    pub fn watch(app: &AppHandle) {
+        if WATCHING.swap(true, Ordering::SeqCst) {
+            return;
+        }
+        let app = app.clone();
+        std::thread::spawn(move || {
+            const LEFT: u16 = 123;
+            const RIGHT: u16 = 124;
+            let down = |key: u16| crate::macos_win::key_down(key);
+            let (mut left_was, mut right_was) = (down(LEFT), down(RIGHT));
+            while WATCHING.load(Ordering::SeqCst) {
+                std::thread::sleep(std::time::Duration::from_millis(25));
+                let (left, right) = (down(LEFT), down(RIGHT));
+                if left && !left_was {
+                    ptt_step(&app, -1);
+                }
+                if right && !right_was {
+                    ptt_step(&app, 1);
+                }
+                left_was = left;
+                right_was = right;
+            }
+        });
+    }
+
+    #[cfg(not(target_os = "macos"))]
+    pub fn watch(_app: &AppHandle) {}
+
+    pub fn stop() {
+        WATCHING.store(false, Ordering::SeqCst);
     }
 }
 
@@ -900,6 +1109,20 @@ mod parity_tests {
 
     #[test]
     fn chat_labels_round_trip() {
+        let all = |_: &str| true;
+        assert_eq!(choose_ptt_target(Some("buddy-2"), Some("buddy-1"), "buddy-3", "main", &all), "buddy-2");
+        assert_eq!(choose_ptt_target(None, Some("buddy-1"), "buddy-3", "main", &all), "buddy-1");
+        assert_eq!(choose_ptt_target(None, None, "buddy-3", "main", &all), "buddy-3");
+        assert_eq!(choose_ptt_target(None, None, "", "buddy-2", &all), "buddy-2");
+        assert_eq!(choose_ptt_target(None, None, "", "", &all), "main");
+        // a dismissed buddy is skipped
+        let gone = |l: &str| l != "buddy-3";
+        assert_eq!(choose_ptt_target(None, None, "buddy-3", "main", &gone), "main");
+        let order: Vec<String> = ["main", "buddy-1", "buddy-2"].iter().map(|s| s.to_string()).collect();
+        assert_eq!(step_target(&order, "buddy-2", 1).as_deref(), Some("main"));
+        assert_eq!(step_target(&order, "main", -1).as_deref(), Some("buddy-2"));
+        assert_eq!(step_target(&order, "main", 1).as_deref(), Some("buddy-1"));
+        assert_eq!(step_target(&order[..1], "main", 1), None);
         assert_eq!(chat_label_for("buddy-4"), "buddychat-4");
         assert_eq!(buddy_label_for_chat("buddychat-4"), "buddy-4");
     }

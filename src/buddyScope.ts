@@ -19,6 +19,9 @@ function label(): string {
 
 const LABEL = label();
 
+/** This window's Tauri label ("main" or "buddy-N"). */
+export const WINDOW_LABEL = LABEL;
+
 /** This page is a spawned companion's own window ("buddy-N"): a full Sidekix companion + chat. */
 export const IS_BUDDY_CHAT = LABEL.startsWith("buddy-");
 

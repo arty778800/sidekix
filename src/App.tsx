@@ -5,6 +5,7 @@ import {
   IS_BUDDY_CHAT,
   PROVIDER_CHOICES,
   REQUEST_BASE,
+  WINDOW_LABEL,
   buddyChatInfo,
   expectedProvider,
   requestBelongsHere,
@@ -268,6 +269,14 @@ export default function App() {
   const replies = useRef(0);
   const historyReady = useRef(false);
   const recording = useRef(false);
+  // Push-to-talk with spawned sidekicks: Left/Right arrows move the selection while the key is held.
+  // pttRole: "recorder" = this chat owns the microphone for this hold; "selected" = arrows moved the
+  // listening look here (no microphone); null = not part of this hold.
+  const pttRole = useRef<"recorder" | "selected" | null>(null);
+  // Whether this chat was folded down when push-to-talk picked it (so it folds back when unpicked).
+  const pttFoldedBefore = useRef(false);
+  // Auto-collapse after send: timer of a collapse waiting out its short beat (0 = none).
+  const collapseTimer = useRef(0);
   const modeRef = useRef(mode);
   const mutedRef = useRef(muted);
   const busyRef = useRef(busy);
@@ -337,6 +346,11 @@ export default function App() {
   }
 
   async function show(next: Mode) {
+    // Opening the chat again drops a collapse that is still waiting out its short beat.
+    if (next !== "orb" && collapseTimer.current) {
+      window.clearTimeout(collapseTimer.current);
+      collapseTimer.current = 0;
+    }
     const token = ++showToken.current;
     if (next === "chat") {
       if (modeRef.current === "chat") {
@@ -977,7 +991,7 @@ export default function App() {
     text: string,
     image?: string | null,
     extra?: { apiContent: string; shotTitle: string; ctxId?: string },
-    opts?: { noResearch?: boolean },
+    opts?: { noResearch?: boolean; onSubmitted?: () => void },
   ) {
     const picture = image ?? null;
     const content = text.trim() || (picture ? "What do you see in this image?" : "");
@@ -989,6 +1003,8 @@ export default function App() {
     const hit = picture || extra || chainRef.current.length || docsRef.current.length ? null : matchAction(content);
     if (hit && (await runAction(hit.id, hit.arg, content))) {
       setDraft("");
+      // Auto-collapse after send: a spoken/typed command that ran on the PC counts as sent.
+      opts?.onSubmitted?.();
       return;
     }
     if (modeRef.current !== "chat") await show("chat");
@@ -1023,6 +1039,8 @@ export default function App() {
     setAttachment(null);
     setBusy(true);
     busyRef.current = true;
+    // Auto-collapse after send: the question is now in the chat and on its way to Grok.
+    opts?.onSubmitted?.();
     setStreaming(true);
     requestIds.current += 1;
     const requestId = requestIds.current;
@@ -1172,6 +1190,23 @@ export default function App() {
 
   const sendRef = useRef(sendText);
   sendRef.current = sendText;
+
+  // ---- Auto-collapse after send: once a typed or push-to-talk message is actually submitted, fold
+  // the chat back down to the companion, exactly as the header's "Shrink to the orb" (X) button does
+  // (the popover reports its close, which runs show("orb"): fold the panel, then shrink the window).
+  // A short beat lets the sent message land first. Nothing collapses while push-to-talk is held or
+  // the mic is still recording, and an empty / cancelled / busy send never reports a submission.
+  // Applies to the main Sidekix and every spawned buddy-N, since each runs this same App.
+  const collapseAfterSend = () => {
+    window.clearTimeout(collapseTimer.current);
+    collapseTimer.current = window.setTimeout(() => {
+      collapseTimer.current = 0;
+      if (modeRef.current !== "chat" || recording.current) return;
+      void show("orb");
+    }, 220);
+  };
+  // The user opening the chat again (clicking the companion, push-to-talk, palette) inside that beat
+  // keeps it open: a pending collapse is dropped whenever the chat is asked to open.
 
   /** Puts a captured window in the chat and asks Grok about it. */
   async function askAboutShot(shot: WindowShot, question: string | null, said?: string) {
@@ -1543,6 +1578,11 @@ export default function App() {
       })
       .catch((err: unknown) => setError(errorText(err)));
 
+    // Push-to-talk and the other hotkeys are emitted with emit_to(<one chat label>). A JS listen()
+    // with no target listens to "Any" and so hears events sent to ANY window, which made every
+    // spawned sidekick open its chat on push-to-talk. Listening with this window's own label as the
+    // target receives only events addressed to this window (plus plain broadcasts).
+    const here = { target: WINDOW_LABEL };
     const stops: UnlistenFn[] = [];
     let dead = false;
     const track = (ready: Promise<UnlistenFn>) => {
@@ -1583,10 +1623,11 @@ export default function App() {
       }),
     );
     track(listen("ptt-cancel", () => {
+      pttRole.current = null;
       recording.current = false;
       setListening(false);
       void stopMic().catch(() => undefined);
-    }));
+    }, here));
     voiceCtl.current = { begin: () => beginVoice(), end: (send) => endVoice(send) };
     const beginVoice = () => {
       if (recording.current) return false;
@@ -1612,18 +1653,66 @@ export default function App() {
       }
       void stopped
         .then((audio) => transcribe(audio.base64, audio.mime))
-        .then((text) => sendRef.current(text))
+        .then(async (text) => {
+          const wasRecorder = pttRole.current === "recorder";
+          pttRole.current = null;
+          // Arrows moved the selection to another sidekick: hand the transcript to that one and
+          // fold this one back down if push-to-talk had opened it.
+          const elsewhere = wasRecorder ? await invoke<string>("ptt_selected").catch(() => "") : "";
+          if (elsewhere) {
+            // Always delivered (even empty) so the selected sidekick drops its listening look.
+            await invoke("ptt_deliver", { target: elsewhere, text }).catch((err: unknown) => setError(errorText(err)));
+            if (pttFoldedBefore.current && modeRef.current === "chat" && !recording.current) void show("orb");
+            pttFoldedBefore.current = false;
+            return;
+          }
+          pttFoldedBefore.current = false;
+          await sendRef.current(text, null, undefined, { onSubmitted: collapseAfterSend });
+        })
         .catch((err: unknown) => setError(errorText(err)));
     };
     track(listen<boolean>("ptt", (event) => {
-      if (event.payload) beginVoice();
-      else endVoice(true);
-    }));
+      if (event.payload) {
+        pttFoldedBefore.current = modeRef.current !== "chat";
+        if (beginVoice()) pttRole.current = "recorder";
+      } else if (pttRole.current === "selected") {
+        // The key came up while this chat only shows the listening look; the recorder gets the release.
+        pttRole.current = null;
+        setListening(false);
+      } else endVoice(true);
+    }, here));
+    // Arrows while holding push-to-talk: this chat becomes the selected one.
+    track(listen("ptt-select", () => {
+      if (pttRole.current !== "recorder") {
+        pttRole.current = "selected";
+        pttFoldedBefore.current = modeRef.current !== "chat";
+      }
+      setListening(true);
+      void show("chat");
+    }, here));
+    // Arrows moved the selection away: drop the listening look, and fold back if this hold opened it.
+    track(listen("ptt-unselect", () => {
+      if (pttRole.current === "selected") pttRole.current = null;
+      setListening(false);
+      if (pttFoldedBefore.current && modeRef.current === "chat") void show("orb");
+    }, here));
+    // A voice message recorded by another sidekick during push-to-talk, handed to this one.
+    track(listen<string>("ptt-voice", (event) => {
+      pttRole.current = null;
+      setListening(false);
+      if (!event.payload.trim()) {
+        if (pttFoldedBefore.current && modeRef.current === "chat") void show("orb");
+        pttFoldedBefore.current = false;
+        return;
+      }
+      pttFoldedBefore.current = false;
+      void sendRef.current(event.payload, null, undefined, { onSubmitted: collapseAfterSend });
+    }, here));
     // v0.8.6: global palette hotkey (Rust shows the window first) and extra bound abilities.
     track(
       listen("open-palette", () => {
         void shotRef.current.show("chat").then(() => setPaletteOpen(true));
-      }),
+      }, here),
     );
     track(
       listen<string>("ability", (event) => {
@@ -1635,32 +1724,32 @@ export default function App() {
           if (ability.panel) await shotRef.current.show("chat");
           await ability.run();
         })();
-      }),
+      }, here),
     );
     track(
       listen<{ dataUrl: string }>("snip-done", (event) => {
         void shotRef.current.actOnSnip(event.payload.dataUrl);
-      }),
+      }, here),
     );
     // The highlighted-text hotkey: Rust already copied the selection and put the clipboard back.
     track(
       listen<{ text: string; pick?: string | null }>("selection", (event) => {
         void shotRef.current.actOnText(event.payload.text, event.payload.pick ?? undefined);
-      }),
+      }, here),
     );
-    track(listen<string>("snip-error", (event) => setError(event.payload)));
+    track(listen<string>("snip-error", (event) => setError(event.payload), here));
     // The analyze hotkey: Rust already captured the window that was in front.
     track(
       listen<WindowShot>("window-shot", (event) => {
         if (busyRef.current) return;
         void shotRef.current.actOnWindowShot(event.payload);
-      }),
+      }, here),
     );
     track(
       listen<string>("window-shot-error", (event) => {
         shotRef.current.endJob(false);
         void shotRef.current.sayLocally("Analyze window", event.payload);
-      }),
+      }, here),
     );
     // Rust is outlining a window before it captures it (hotkey, chat, menu or help bubble).
     track(
@@ -1673,7 +1762,7 @@ export default function App() {
         } else {
           shotRef.current.step("capture", `Capturing ${name}`);
         }
-      }),
+      }, here),
     );
     // Circle to snip: the stroke ended and the area is being captured.
     track(
@@ -1682,13 +1771,13 @@ export default function App() {
         const fresh = newJob();
         setJob(pushStep(fresh, "capture", "Capturing area"));
         void shotRef.current.show("chat");
-      }),
+      }, here),
     );
     track(
       listen<WindowShot>("area-shot", (event) => {
         if (busyRef.current || jobRef.current?.stopped) return;
         void shotRef.current.askAboutArea(event.payload);
-      }),
+      }, here),
     );
     // the user said yes to "Want help with this?" after an error dialog.
     track(
@@ -1883,7 +1972,7 @@ export default function App() {
       listen("buddy-open-chat", () => {
         void shotRef.current.show("chat");
         window.setTimeout(() => document.getElementById("composer")?.focus(), 400);
-      }),
+      }, { target: WINDOW_LABEL }),
       listen("crew-settings", () => void refresh()),
       listen<Record<string, string>>("companion-providers-changed", () => void refresh()),
       listen<ProviderModeStatus>("provider-mode-status", (event) => {
@@ -2107,7 +2196,7 @@ export default function App() {
               onStop={stopJob}
               onPreview={preview}
               onDraft={setDraft}
-              onSend={() => void sendText(draft, attachment)}
+              onSend={() => void sendText(draft, attachment, undefined, { onSubmitted: collapseAfterSend })}
               onClearAttachment={() => setAttachment(null)}
               quick={quickActions}
               tray={trays[activeTab] ?? EMPTY_TRAY}

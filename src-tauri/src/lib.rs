@@ -313,6 +313,8 @@ pub fn run() {
             buddies::buddy_chain_set,
             buddies::buddy_chain_get,
             buddies::snip_target,
+            buddies::ptt_selected,
+            buddies::ptt_deliver,
             voice::transcribe,
             voice::speak,
             files::read_drop,

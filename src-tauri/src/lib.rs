@@ -35,6 +35,7 @@ mod media;
 mod overlay;
 mod resize_cover;
 mod pick;
+mod acp_cli;
 mod responses;
 mod rshift;
 mod selection;
@@ -268,6 +269,9 @@ pub fn run() {
             history::clear_history,
             chat::ask_grok,
             responses::test_api_key,
+            acp_cli::cli_auth_status,
+            acp_cli::cli_start_login,
+            acp_cli::cli_restart_warm_session,
             voice::transcribe,
             voice::speak,
             files::read_drop,
@@ -346,8 +350,13 @@ pub fn run() {
             buddies::buddy_dismiss_all,
             buddies::buddy_open_settings,
         ])
-        .run(tauri::generate_context!())
-        .expect("error while running Sidekix");
+        .build(tauri::generate_context!())
+        .expect("error while building Sidekix")
+        .run(|_app_handle, event| {
+            if matches!(event, tauri::RunEvent::Exit) {
+                acp_cli::shutdown_warm_session_sync();
+            }
+        });
 }
 
 fn setup_tray(app: &tauri::AppHandle) -> tauri::Result<()> {
@@ -1190,6 +1199,7 @@ fn apply_login(app: &tauri::AppHandle, enabled: bool) {
 
 fn exit_app(app: &tauri::AppHandle) {
     app.state::<AppState>().quitting.store(true, Ordering::SeqCst);
+    acp_cli::shutdown_warm_session_sync();
     app.exit(0);
 }
 

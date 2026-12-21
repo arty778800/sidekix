@@ -67,6 +67,18 @@ export interface Settings {
   localModel?: string;
   /** The local model's context length when the server reported it (0: unknown). */
   localContextTokens?: number;
+  /** Phase 1 subscription-auth: "api_key" (default) | "subscription_cli" | "local". */
+  providerMode?: "api_key" | "subscription_cli" | "local";
+  /** Phase 1 feature flag gating the subscription CLI transport (default false). */
+  subscriptionCliEnabled?: boolean;
+  /** Subscription CLI driver ("grok" in Phase 1). */
+  cliProvider?: string;
+  /** Optional explicit path to the grok CLI binary. */
+  cliBinaryPath?: string;
+  /** Auto-fallback to the saved xAI API key if the CLI crashes or quota is exhausted. */
+  cliFallbackToApi?: boolean;
+  /** Idle timeout in seconds for the warm CLI process (default 900). */
+  cliIdleTimeoutSecs?: number;
   /** v0.9.5: window melding and stacking (default on; Linux needs X11). */
   windowMeld?: boolean;
 }
@@ -552,4 +564,51 @@ export function getMedia(): Promise<MediaInfo | null> {
 
 export function mediaControl(action: MediaAction, seconds?: number): Promise<boolean> {
   return invoke<boolean>("media_control", { action, seconds });
+}
+
+export type ActiveProviderMode = "api_key" | "subscription_cli" | "api_key_fallback" | "local";
+
+export interface ProviderModeStatus {
+  requestId: number;
+  activeMode: ActiveProviderMode;
+  reason?: string;
+}
+
+export interface CliAuthStatus {
+  provider: string;
+  binaryFound: boolean;
+  binaryPath: string | null;
+  signedIn: boolean;
+  accountEmail: string | null;
+  warmSessionActive: boolean;
+  warmPid: number | null;
+  note: string;
+}
+
+export interface CliLoginResult {
+  started: boolean;
+  message: string;
+  url: string | null;
+}
+
+export function effectiveProviderMode(settings: Pick<Settings, "providerMode" | "subscriptionCliEnabled" | "localEnabled">): "api_key" | "subscription_cli" | "local" {
+  if (settings.providerMode === "local" || (settings.localEnabled === true && settings.providerMode !== "subscription_cli")) {
+    return "local";
+  }
+  if (settings.subscriptionCliEnabled === true && settings.providerMode === "subscription_cli") {
+    return "subscription_cli";
+  }
+  return "api_key";
+}
+
+export function cliAuthStatus(binaryPath?: string): Promise<CliAuthStatus> {
+  return invoke<CliAuthStatus>("cli_auth_status", { binaryPath: binaryPath ?? null });
+}
+
+export function cliStartLogin(binaryPath?: string): Promise<CliLoginResult> {
+  return invoke<CliLoginResult>("cli_start_login", { binaryPath: binaryPath ?? null });
+}
+
+export function cliRestartWarmSession(): Promise<void> {
+  return invoke<void>("cli_restart_warm_session");
 }

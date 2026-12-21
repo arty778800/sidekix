@@ -58,7 +58,13 @@ import { RadialMenu } from "./RadialMenu";
 import { SettingsForm, type SettingsSectionId } from "./SettingsForm";
 import { CommandPalette } from "./CommandPalette";
 import { buildAbilities, chordOf, isShown, type Ability, type ActionRunner } from "./abilities";
-import { quitApp, type Settings } from "./api";
+import {
+  effectiveProviderMode,
+  quitApp,
+  type ActiveProviderMode,
+  type ProviderModeStatus,
+  type Settings,
+} from "./api";
 import { wantsResearch } from "./research";
 import { imagePrompt, pickLabel, textPrompt } from "./pickActions";
 import type { DocTrayActions } from "./DocTray";
@@ -194,6 +200,8 @@ export default function App() {
   // v0.8.11: ambient background in the chat panel (Sidekix's own dark-glass orbs since v0.8.33).
   const [glassBackground, setGlassBackground] = useState(true);
   const [glassShape, setGlassShape] = useState<"drops" | "egg">("drops");
+  const [providerMode, setProviderMode] = useState<ActiveProviderMode>("api_key");
+  const [providerFallbackReason, setProviderFallbackReason] = useState<string | undefined>(undefined);
   const [skin, setSkin] = useState(DEFAULT_CHARACTER);
   const skinRef = useRef(skin);
   skinRef.current = skin;
@@ -1440,7 +1448,24 @@ export default function App() {
     if (paletteOpen) void getSettings().then(setShortcutSettings).catch(() => undefined);
   }, [paletteOpen]);
 
-  const draftRef = useRef(draft);
+  useEffect(() => {
+    let active = true;
+    let unlisten: (() => void) | null = null;
+    void listen<ProviderModeStatus>("provider-mode-status", (event) => {
+      if (!active) return;
+      setProviderMode(event.payload.activeMode);
+      setProviderFallbackReason(event.payload.reason);
+    }).then((stop) => {
+      if (active) unlisten = stop;
+      else stop();
+    });
+    return () => {
+      active = false;
+      unlisten?.();
+    };
+  }, []);
+
+    const draftRef = useRef(draft);
   draftRef.current = draft;
   const shotRef = useRef({ askAboutShot, sayLocally, askAboutArea, analyzeLast, step, endJob, show, actOnText, actOnSnip, actOnWindowShot, attachPath, attachPaths });
   shotRef.current = { askAboutShot, sayLocally, askAboutArea, analyzeLast, step, endJob, show, actOnText, actOnSnip, actOnWindowShot, attachPath, attachPaths };
@@ -1457,10 +1482,12 @@ export default function App() {
         setShowEyes(settings.showEyes === true);
         setGlassBackground(settings.glassBackground !== false);
         setGlassShape(settings.glassShape === "egg" ? "egg" : "drops");
+        setProviderMode(effectiveProviderMode(settings));
+        setProviderFallbackReason(undefined);
         setSkin(settings.skin || DEFAULT_CHARACTER);
         setVisiFigure(settings.visiFigure); setGrokBotMod(settings.grokbotMod); setGrokBotColor(settings.grokbotColor);
         applyCompanionScale(settings.companionScale);
-        if (!settings.wizardDone && !settings.apiKey && !settings.localEnabled) {
+        if (!settings.wizardDone && !settings.apiKey && !settings.localEnabled && !(settings.subscriptionCliEnabled && settings.providerMode === "subscription_cli")) {
           setWizard(true);
           void show("chat");
         } else if (shouldPlayLaunchFace()) {
@@ -1869,6 +1896,8 @@ export default function App() {
           glassBackground={glassBackground}
           glassShape={glassShape}
           dropActive={dropActive}
+          providerMode={providerMode}
+          providerFallbackReason={providerFallbackReason}
           tabs={tabIds.map((id) => ({ id, title: tabTitle(id) }))}
           activeTab={activeTab}
           settingsOpen={settingsOpen}

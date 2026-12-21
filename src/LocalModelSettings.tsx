@@ -76,7 +76,7 @@ export function LocalModelSettings({ settings, patch }: { settings: Settings; pa
             OpenAI-compatible server) instead of the cloud. Voice still uses your xAI key.
           </p>
         </div>
-        <OrbSwitch id="local-enabled" checked={enabled} onChange={(checked) => patch({ localEnabled: checked })} width={44} height={24} radius={12}
+        <OrbSwitch id="local-enabled" checked={enabled} onChange={(checked) => patch({ localEnabled: checked, providerMode: checked ? "local" : "api_key" })} width={44} height={24} radius={12}
           trackColor="rgba(244, 241, 234, 0.16)" trackOnColor="#3ee0c8" thumbColor="#f4f1ea" thumbOnColor="#10231f" />
       </div>
       {enabled && (

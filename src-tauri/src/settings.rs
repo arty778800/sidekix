@@ -20,6 +20,13 @@ use tauri::{AppHandle, Manager};
 pub const DEFAULT_BRAIN_PORT: u16 = 7741;
 pub const DEFAULT_MODEL: &str = "grok-4.7";
 
+/// Provider modes for chat routing. "api_key" stays the untouched default.
+pub const PROVIDER_API_KEY: &str = "api_key";
+pub const PROVIDER_SUBSCRIPTION_CLI: &str = "subscription_cli";
+pub const PROVIDER_LOCAL: &str = "local";
+pub const DEFAULT_CLI_PROVIDER: &str = "grok";
+pub const DEFAULT_CLI_IDLE_TIMEOUT_SECS: u64 = 900;
+
 /// OpenAI-compatible endpoint. The base URL is fixed so the API key
 /// can only be sent to xAI, not to whatever host a text field might hold.
 pub const CHAT_URL: &str = "https://api.x.ai/v1/chat/completions";
@@ -201,6 +208,24 @@ pub struct Settings {
     /// The local model's context length in tokens, when /models reported it (0: unknown).
     #[serde(default)]
     pub local_context_tokens: u32,
+    /// Phase 1 subscription-auth: which provider answers chat ("api_key" default | "subscription_cli" | "local").
+    #[serde(default = "default_provider_mode")]
+    pub provider_mode: String,
+    /// Phase 1 feature flag gating the subscription CLI path (default false).
+    #[serde(default)]
+    pub subscription_cli_enabled: bool,
+    /// Which subscription CLI driver to run ("grok" in Phase 1).
+    #[serde(default = "default_cli_provider")]
+    pub cli_provider: String,
+    /// Optional explicit path to the `grok` CLI binary. Empty = auto-detect on PATH & standard install dirs.
+    #[serde(default)]
+    pub cli_binary_path: String,
+    /// Automatically fall back to the saved xAI API key if the CLI crashes or the subscription pool is exhausted.
+    #[serde(default = "yes")]
+    pub cli_fallback_to_api: bool,
+    /// Seconds to keep a warm CLI subprocess alive between turns before reaping it.
+    #[serde(default = "default_cli_idle_timeout_secs")]
+    pub cli_idle_timeout_secs: u64,
     /// v0.9.5: window melding and stacking (Linux: only on X11). On by default.
     #[serde(default = "yes")]
     pub window_meld: bool,
@@ -208,6 +233,18 @@ pub struct Settings {
 
 fn default_local_base() -> String {
     "http://localhost:1234/v1".into()
+}
+
+fn default_provider_mode() -> String {
+    PROVIDER_API_KEY.into()
+}
+
+fn default_cli_provider() -> String {
+    DEFAULT_CLI_PROVIDER.into()
+}
+
+fn default_cli_idle_timeout_secs() -> u64 {
+    DEFAULT_CLI_IDLE_TIMEOUT_SECS
 }
 
 impl Default for Settings {
@@ -257,15 +294,42 @@ impl Default for Settings {
             local_api_key: String::new(),
             local_model: String::new(),
             local_context_tokens: 0,
+            provider_mode: default_provider_mode(),
+            subscription_cli_enabled: false,
+            cli_provider: default_cli_provider(),
+            cli_binary_path: String::new(),
+            cli_fallback_to_api: true,
+            cli_idle_timeout_secs: DEFAULT_CLI_IDLE_TIMEOUT_SECS,
             window_meld: true,
         }
     }
 }
 
 impl Settings {
+    /// The active chat provider mode after applying the Phase 1 feature flag and backward compatibility.
+    pub fn effective_provider_mode(&self) -> &'static str {
+        let mode = self.provider_mode.trim();
+        if mode.eq_ignore_ascii_case(PROVIDER_LOCAL)
+            || (self.local_enabled && !mode.eq_ignore_ascii_case(PROVIDER_SUBSCRIPTION_CLI))
+        {
+            PROVIDER_LOCAL
+        } else if self.subscription_cli_enabled && mode.eq_ignore_ascii_case(PROVIDER_SUBSCRIPTION_CLI) {
+            PROVIDER_SUBSCRIPTION_CLI
+        } else {
+            PROVIDER_API_KEY
+        }
+    }
+
+    /// Chat is answered by the subscription CLI (Grok Build over ACP).
+    pub fn subscription_cli_active(&self) -> bool {
+        self.effective_provider_mode() == PROVIDER_SUBSCRIPTION_CLI
+    }
+
     /// Chat is answered by the local model.
     pub fn local_active(&self) -> bool {
-        self.local_enabled && !self.local_model.trim().is_empty() && !self.local_base_url.trim().is_empty()
+        self.effective_provider_mode() == PROVIDER_LOCAL
+            && !self.local_model.trim().is_empty()
+            && !self.local_base_url.trim().is_empty()
     }
 }
 
@@ -284,6 +348,32 @@ impl Settings {
         self.local_base_url = self.local_base_url.trim().trim_end_matches('/').to_string();
         self.local_api_key = self.local_api_key.trim().to_string();
         self.local_model = self.local_model.trim().to_string();
+        let raw_mode = self.provider_mode.trim().to_ascii_lowercase();
+        self.provider_mode = match raw_mode.as_str() {
+            PROVIDER_LOCAL => {
+                self.local_enabled = true;
+                PROVIDER_LOCAL.into()
+            }
+            PROVIDER_SUBSCRIPTION_CLI => {
+                self.local_enabled = false;
+                PROVIDER_SUBSCRIPTION_CLI.into()
+            }
+            _ => {
+                if self.local_enabled {
+                    PROVIDER_LOCAL.into()
+                } else {
+                    PROVIDER_API_KEY.into()
+                }
+            }
+        };
+        let cli_provider = self.cli_provider.trim().to_ascii_lowercase();
+        self.cli_provider = if cli_provider.is_empty() {
+            DEFAULT_CLI_PROVIDER.into()
+        } else {
+            cli_provider
+        };
+        self.cli_binary_path = self.cli_binary_path.trim().to_string();
+        self.cli_idle_timeout_secs = self.cli_idle_timeout_secs.clamp(30, 86_400);
         let model = self.model.trim();
         self.model = if model.is_empty() {
             DEFAULT_MODEL.to_string()
@@ -923,6 +1013,53 @@ mod tests {
             ..Settings::default()
         };
         assert!(settings.model_error().is_some());
+    }
+
+    #[test]
+    fn subscription_cli_defaults_and_feature_flag_gating() {
+        // Older settings.json without any Phase 1 fields deserializes cleanly to api_key default.
+        let legacy: Settings = serde_json::from_str::<Settings>(r#"{"apiKey":"xai-test"}"#).unwrap().normalized();
+        assert_eq!(legacy.provider_mode, PROVIDER_API_KEY);
+        assert!(!legacy.subscription_cli_enabled);
+        assert_eq!(legacy.cli_provider, DEFAULT_CLI_PROVIDER);
+        assert!(legacy.cli_binary_path.is_empty());
+        assert!(legacy.cli_fallback_to_api);
+        assert_eq!(legacy.cli_idle_timeout_secs, DEFAULT_CLI_IDLE_TIMEOUT_SECS);
+        assert_eq!(legacy.effective_provider_mode(), PROVIDER_API_KEY);
+        assert!(!legacy.subscription_cli_active());
+
+        // Legacy localEnabled: true without providerMode stays on local mode.
+        let legacy_local: Settings =
+            serde_json::from_str::<Settings>(r#"{"localEnabled":true,"localModel":"llama-3"}"#)
+                .unwrap()
+                .normalized();
+        assert_eq!(legacy_local.provider_mode, PROVIDER_LOCAL);
+        assert!(legacy_local.local_active());
+        assert_eq!(legacy_local.effective_provider_mode(), PROVIDER_LOCAL);
+
+        // When feature flag is false, subscription_cli is gated and falls back cleanly to api_key.
+        let gated = Settings {
+            provider_mode: PROVIDER_SUBSCRIPTION_CLI.into(),
+            subscription_cli_enabled: false,
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(gated.provider_mode, PROVIDER_SUBSCRIPTION_CLI);
+        assert!(!gated.subscription_cli_active());
+        assert_eq!(gated.effective_provider_mode(), PROVIDER_API_KEY);
+
+        // When feature flag is true, subscription_cli is active.
+        let active = Settings {
+            provider_mode: " SUBSCRIPTION_CLI ".into(),
+            subscription_cli_enabled: true,
+            cli_idle_timeout_secs: 5,
+            ..Settings::default()
+        }
+        .normalized();
+        assert_eq!(active.provider_mode, PROVIDER_SUBSCRIPTION_CLI);
+        assert!(active.subscription_cli_active());
+        assert_eq!(active.effective_provider_mode(), PROVIDER_SUBSCRIPTION_CLI);
+        assert_eq!(active.cli_idle_timeout_secs, 30);
     }
 }
 

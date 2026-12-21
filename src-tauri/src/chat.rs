@@ -42,6 +42,28 @@ pub(crate) struct ChatDelta {
     pub(crate) text: String,
 }
 
+/// Pushed to the window as the event `provider-mode-status` so the chat header
+/// reflects the active transport ("api_key" | "subscription_cli" | "api_key_fallback" | "local").
+#[derive(Clone, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub(crate) struct ProviderModeStatus {
+    pub(crate) request_id: u32,
+    pub(crate) active_mode: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub(crate) reason: Option<String>,
+}
+
+fn emit_provider_mode(app: &AppHandle, request_id: u32, active_mode: &str, reason: Option<String>) {
+    let _ = app.emit(
+        "provider-mode-status",
+        ProviderModeStatus {
+            request_id,
+            active_mode: active_mode.to_string(),
+            reason,
+        },
+    );
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum SsePiece {
     Ignore,
@@ -244,7 +266,8 @@ pub async fn ask_grok(
 ) -> Result<(), String> {
     let settings = settings::load(&app)?.normalized();
     let local = settings.local_active();
-    if !local {
+    let subscription_cli = settings.subscription_cli_active();
+    if !local && !subscription_cli {
         if settings.local_enabled {
             return Err("Pick a local model in Settings (Local model > Refresh), or turn off \"Use a local model\".".into());
         }
@@ -269,10 +292,36 @@ pub async fn ask_grok(
     let host = crate::tools::AppHost { app: app.clone(), request_id };
     let task = futures_util::future::Abortable::new(
         async {
+            let ctx_files = context.unwrap_or_default();
             if local {
-                crate::local::ask(&app, request_id, &settings, history, context.unwrap_or_default()).await
+                emit_provider_mode(&app, request_id, settings::PROVIDER_LOCAL, None);
+                crate::local::ask(&app, request_id, &settings, history, ctx_files).await
+            } else if subscription_cli {
+                emit_provider_mode(&app, request_id, settings::PROVIDER_SUBSCRIPTION_CLI, None);
+                let app_for_notice = app.clone();
+                crate::acp_cli::execute_with_fallback(
+                    crate::acp_cli::global_manager(),
+                    &host,
+                    &settings,
+                    history,
+                    research,
+                    ctx_files,
+                    move |reason| {
+                        emit_provider_mode(
+                            &app_for_notice,
+                            request_id,
+                            "api_key_fallback",
+                            Some(reason.to_string()),
+                        );
+                    },
+                    |fallback_history, fallback_ctx| async {
+                        crate::responses::ask(&host, &settings, fallback_history, research, fallback_ctx).await
+                    },
+                )
+                .await
             } else {
-                crate::responses::ask(&host, &settings, history, research, context.unwrap_or_default()).await
+                emit_provider_mode(&app, request_id, settings::PROVIDER_API_KEY, None);
+                crate::responses::ask(&host, &settings, history, research, ctx_files).await
             }
         },
         registration,

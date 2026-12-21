@@ -30,7 +30,19 @@ import {
   setGrokBotMod,
   type GrokBotMod,
 } from "./characters/GrokBot3DFigure";
-import { clearHistory, errorText, getSettings, quitApp, saveSettings, type Settings } from "./api";
+import {
+  clearHistory,
+  cliAuthStatus,
+  cliRestartWarmSession,
+  cliStartLogin,
+  effectiveProviderMode,
+  errorText,
+  getSettings,
+  quitApp,
+  saveSettings,
+  type CliAuthStatus,
+  type Settings,
+} from "./api";
 import { ActionsEditor } from "./ActionsEditor";
 import { LocalModelSettings, MeldSetting } from "./LocalModelSettings";
 import { PermissionsTab } from "./PermissionsTab";
@@ -242,6 +254,31 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
     if (initialSection) setSection(initialSection);
   }, [initialSection]);
   const [showKey, setShowKey] = useState(false);
+  const [cliStatus, setCliStatus] = useState<CliAuthStatus | null>(null);
+  const [cliBusy, setCliBusy] = useState<"status" | "login" | "restart" | null>(null);
+  const [cliMessage, setCliMessage] = useState<string | null>(null);
+
+  const refreshCliStatus = (overridePath?: string) => {
+    setCliBusy("status");
+    void cliAuthStatus(overridePath)
+      .then((st) => {
+        setCliStatus(st);
+      })
+      .catch((err: unknown) => {
+        setCliMessage(errorText(err));
+      })
+      .finally(() => setCliBusy(null));
+  };
+
+  const selectedProviderMode = settings ? effectiveProviderMode(settings) : "api_key";
+  const subscriptionCliEnabled = settings?.subscriptionCliEnabled === true;
+  const cliBinaryPath = settings?.cliBinaryPath ?? "";
+  useEffect(() => {
+    if (section === "account" && (subscriptionCliEnabled || selectedProviderMode === "subscription_cli")) {
+      refreshCliStatus(cliBinaryPath);
+    }
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [section, subscriptionCliEnabled, selectedProviderMode]);
   const [status, setStatus] = useState("");
   const [error, setError] = useState("");
   const [brainNote, setBrainNote] = useState("");
@@ -338,38 +375,211 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
 
           {section === "account" && (
             <div className="set-card">
-              <Field id="api-key" label="xAI API key" hint="Stored only in your Windows user folder. Used for chat, speech-to-text and text-to-speech.">
-                <div className="key-row">
-                  <input
-                    id="api-key"
-                    type={showKey ? "text" : "password"}
-                    autoComplete="off"
-                    autoCapitalize="off"
-                    autoCorrect="off"
-                    spellCheck={false}
-                    aria-describedby="api-key-hint"
-                    value={settings.apiKey}
-                    onChange={(event) => patch({ apiKey: event.target.value })}
-                  />
-                  <button type="button" aria-pressed={showKey} onClick={() => setShowKey((value) => !value)}>
-                    {showKey ? "Hide" : "Show"}
-                  </button>
+              <fieldset className="provider-mode-fieldset">
+                <legend className="set-label">Provider mode</legend>
+                <p className="set-hint">Choose how Sidekix connects to Grok. Direct API key stays the default.</p>
+                <div className="provider-mode-grid" role="radiogroup" aria-label="Provider mode">
+                  <label className={`provider-mode-card${selectedProviderMode === "api_key" ? " is-active" : ""}`}>
+                    <input
+                      type="radio"
+                      name="providerMode"
+                      value="api_key"
+                      checked={selectedProviderMode === "api_key"}
+                      onChange={() => patch({ providerMode: "api_key", localEnabled: false })}
+                    />
+                    <span className="provider-mode-title">API Key</span>
+                    <span className="provider-mode-sub">Fastest (~1s), pay-per-token via console.x.ai</span>
+                  </label>
+                  <label
+                    className={`provider-mode-card${selectedProviderMode === "subscription_cli" ? " is-active" : ""}${!subscriptionCliEnabled ? " is-gated" : ""}`}
+                  >
+                    <input
+                      type="radio"
+                      name="providerMode"
+                      value="subscription_cli"
+                      checked={selectedProviderMode === "subscription_cli"}
+                      onChange={() =>
+                        patch({
+                          subscriptionCliEnabled: true,
+                          providerMode: "subscription_cli",
+                          localEnabled: false,
+                        })
+                      }
+                    />
+                    <span className="provider-mode-title">Subscription Login (Beta)</span>
+                    <span className="provider-mode-sub">Uses your existing SuperGrok plan via Grok Build CLI</span>
+                  </label>
+                  <label className={`provider-mode-card${selectedProviderMode === "local" ? " is-active" : ""}`}>
+                    <input
+                      type="radio"
+                      name="providerMode"
+                      value="local"
+                      checked={selectedProviderMode === "local"}
+                      onChange={() => patch({ providerMode: "local", localEnabled: true })}
+                    />
+                    <span className="provider-mode-title">Local Model</span>
+                    <span className="provider-mode-sub">LM Studio, Ollama, or any OpenAI-compatible server</span>
+                  </label>
                 </div>
-              </Field>
-              <Field id="model" label="Model" hint="The Grok model for chat. grok-4.7 is the default.">
-                <Choice id="model" value={settings.model} options={MODELS} onChange={(model) => patch({ model })} />
-              </Field>
-              <LocalModelSettings settings={settings} patch={patch} />
-              <div className="set-inline-actions">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void openUrl(CONSOLE_URL).catch((err: unknown) => setError(errorText(err)));
-                  }}
-                >
-                  Open console.x.ai
-                </button>
-              </div>
+              </fieldset>
+
+              <SettingSwitch
+                id="subscription-cli-enabled"
+                checked={subscriptionCliEnabled}
+                onChange={(checked) =>
+                  patch({
+                    subscriptionCliEnabled: checked,
+                    providerMode: !checked && settings.providerMode === "subscription_cli" ? "api_key" : settings.providerMode,
+                  })
+                }
+                hint="Phase 1 feature flag. Turn on to allow routing chat through a warm Grok Build CLI session using your SuperGrok login."
+              >
+                Enable Subscription Login (Beta)
+              </SettingSwitch>
+
+              {selectedProviderMode === "subscription_cli" && subscriptionCliEnabled && (
+                <div className="cli-status-box">
+                  <div className="cli-status-head">
+                    <span className="set-label">Grok Build CLI (SuperGrok)</span>
+                    <span className={`cli-dot${cliStatus?.binaryFound && cliStatus?.signedIn ? " is-ok" : ""}`}>
+                      {cliStatus
+                        ? cliStatus.binaryFound
+                          ? cliStatus.signedIn
+                            ? cliStatus.warmSessionActive
+                              ? `Signed in · Warm (PID ${cliStatus.warmPid ?? "?"})`
+                              : "Signed in · Ready"
+                            : "Installed · Sign in needed"
+                          : "CLI not found"
+                        : "Checking…"}
+                    </span>
+                  </div>
+                  <p className="set-hint">
+                    {cliStatus?.note ?? "Checking local Grok CLI installation and sign-in status…"}
+                    {cliStatus?.accountEmail ? ` (${cliStatus.accountEmail})` : ""}
+                  </p>
+                  {cliStatus?.binaryPath && (
+                    <p className="set-hint cli-path-line">Binary: {cliStatus.binaryPath}</p>
+                  )}
+                  <div className="set-inline-actions">
+                    <button
+                      type="button"
+                      disabled={cliBusy !== null}
+                      onClick={() => {
+                        setCliBusy("login");
+                        setCliMessage(null);
+                        void cliStartLogin(settings.cliBinaryPath)
+                          .then((res) => {
+                            setCliMessage(res.message);
+                            if (res.url) {
+                              void openUrl(res.url).catch(() => undefined);
+                            }
+                            window.setTimeout(() => refreshCliStatus(settings.cliBinaryPath), 2000);
+                          })
+                          .catch((err: unknown) => setCliMessage(errorText(err)))
+                          .finally(() => setCliBusy(null));
+                      }}
+                    >
+                      {cliBusy === "login" ? "Starting…" : "Sign in with Grok"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cliBusy !== null}
+                      onClick={() => refreshCliStatus(settings.cliBinaryPath)}
+                    >
+                      {cliBusy === "status" ? "Checking…" : "Refresh status"}
+                    </button>
+                    <button
+                      type="button"
+                      disabled={cliBusy !== null}
+                      onClick={() => {
+                        setCliBusy("restart");
+                        setCliMessage(null);
+                        void cliRestartWarmSession()
+                          .then(() => {
+                            setCliMessage("Warm Grok CLI session restarted.");
+                            refreshCliStatus(settings.cliBinaryPath);
+                          })
+                          .catch((err: unknown) => setCliMessage(errorText(err)))
+                          .finally(() => setCliBusy(null));
+                      }}
+                    >
+                      Restart warm session
+                    </button>
+                  </div>
+                  {cliMessage && <p className="set-hint">{cliMessage}</p>}
+                  <SettingSwitch
+                    id="cli-fallback-api"
+                    checked={settings.cliFallbackToApi !== false}
+                    onChange={(checked) => patch({ cliFallbackToApi: checked })}
+                    hint="If the Grok CLI session exits or your SuperGrok pool hits its limit before a reply starts, automatically complete the turn using your saved xAI API key."
+                  >
+                    Auto-fallback to API key
+                  </SettingSwitch>
+                  <Field
+                    id="cli-binary-path"
+                    label="CLI binary path (optional)"
+                    hint="Leave blank to auto-detect grok on PATH and common install folders."
+                  >
+                    <input
+                      id="cli-binary-path"
+                      type="text"
+                      spellCheck={false}
+                      autoCapitalize="off"
+                      autoCorrect="off"
+                      placeholder="Auto-detect grok"
+                      value={settings.cliBinaryPath ?? ""}
+                      onChange={(event) => patch({ cliBinaryPath: event.target.value })}
+                    />
+                  </Field>
+                  <p className="set-hint">Voice (STT/TTS) still uses your xAI API key for now.</p>
+                </div>
+              )}
+
+              {selectedProviderMode === "local" ? (
+                <LocalModelSettings settings={settings} patch={patch} />
+              ) : (
+                <>
+                  <Field
+                    id="api-key"
+                    label={selectedProviderMode === "subscription_cli" ? "xAI API key (for fallback & voice)" : "xAI API key"}
+                    hint={
+                      selectedProviderMode === "subscription_cli"
+                        ? "Used automatically if Grok CLI falls back, and for speech-to-text / spoken replies."
+                        : "Stored only on your computer. Used for chat, speech-to-text and text-to-speech."
+                    }
+                  >
+                    <div className="key-row">
+                      <input
+                        id="api-key"
+                        type={showKey ? "text" : "password"}
+                        autoComplete="off"
+                        autoCapitalize="off"
+                        autoCorrect="off"
+                        spellCheck={false}
+                        aria-describedby="api-key-hint"
+                        value={settings.apiKey}
+                        onChange={(event) => patch({ apiKey: event.target.value })}
+                      />
+                      <button type="button" aria-pressed={showKey} onClick={() => setShowKey((value) => !value)}>
+                        {showKey ? "Hide" : "Show"}
+                      </button>
+                    </div>
+                  </Field>
+                  <Field id="model" label="Model" hint="The Grok model for API chat & fallback. grok-4.7 is the default.">
+                    <Choice id="model" value={settings.model} options={MODELS} onChange={(model) => patch({ model })} />
+                  </Field>
+                  <div className="set-inline-actions">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        void openUrl(CONSOLE_URL).catch((err: unknown) => setError(errorText(err)));
+                      }}
+                    >
+                      Open console.x.ai
+                    </button>
+                  </div>
+                </>
+              )}
             </div>
           )}
 

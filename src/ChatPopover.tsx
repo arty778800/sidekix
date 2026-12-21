@@ -6,7 +6,7 @@ import { OrbTip } from "./OrbTip";
 import { GrainGlow } from "@/components/GrainGlow";
 import { AmbientBackground, type AmbientShape } from "@/components/AmbientBackground";
 import { listen } from "@tauri-apps/api/event";
-import { panelSize, type PanelSize } from "./api";
+import { panelSize, type ActiveProviderMode, type PanelSize } from "./api";
 import { beginChatDragOrClick } from "./drag";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Add01Icon, Cancel01Icon, Download04Icon, Settings01Icon } from "@hugeicons/core-free-icons";
@@ -69,6 +69,9 @@ interface ChatPopoverProps {
   glassShape?: AmbientShape;
   /** v0.8.22: files are being dragged over Sidekix. */
   dropActive?: boolean;
+  /** Phase 1 subscription-auth: active provider mode pill shown in the chat header. */
+  providerMode?: ActiveProviderMode;
+  providerFallbackReason?: string;
   children: ReactNode;
 }
 
@@ -98,6 +101,8 @@ export function ChatPopover({
   glassBackground = true,
   glassShape = "drops",
   dropActive = false,
+  providerMode = "api_key",
+  providerFallbackReason,
   children,
 }: ChatPopoverProps) {
   // Mounted closed first, so the popover has an orb-sized button to unfold from.
@@ -282,7 +287,40 @@ export function ChatPopover({
                 onPointerDown={onHeadPointerDown}
               >
                 <div className="chat-head-text">
-                  <GlassPopoverTitle className="chat-title">Ask Grok</GlassPopoverTitle>
+                  <div className="chat-title-row">
+                    <GlassPopoverTitle className="chat-title">Ask Grok</GlassPopoverTitle>
+                    <OrbTip
+                      text={
+                        providerMode === "api_key_fallback"
+                          ? `Fell back to xAI API key${providerFallbackReason ? `: ${providerFallbackReason}` : ""}`
+                          : providerMode === "subscription_cli"
+                            ? "Using your SuperGrok subscription via warm Grok Build CLI"
+                            : providerMode === "local"
+                              ? "Using your local OpenAI-compatible model"
+                              : "Using direct xAI API key"
+                      }
+                    >
+                      <span
+                        className={`provider-pill is-${
+                          providerMode === "subscription_cli"
+                            ? "cli"
+                            : providerMode === "api_key_fallback"
+                              ? "fallback"
+                              : providerMode === "local"
+                                ? "local"
+                                : "api"
+                        }`}
+                      >
+                        {providerMode === "subscription_cli"
+                          ? "SuperGrok CLI"
+                          : providerMode === "api_key_fallback"
+                            ? "API Fallback"
+                            : providerMode === "local"
+                              ? "Local"
+                              : "API"}
+                      </span>
+                    </OrbTip>
+                  </div>
                   {talkHint ? <GlassPopoverDescription className="talk-hint">{talkHint}</GlassPopoverDescription> : null}
                 </div>
                 <div className="chat-head-btns">

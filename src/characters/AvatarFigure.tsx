@@ -62,7 +62,7 @@ export function AvatarFigure({
     const first = target(state, error, state);
     const rawData = character.avatarData as Record<string, unknown>;
     const tintedData = usesCustomColor
-      ? { ...rawData, colors: { body: grokbotColor, eyes: isLightColor(grokbotColor) ? "#111318" : "#ffffff" } }
+      ? { ...rawData, colors: { body: grokbotColor.toLowerCase(), eyes: isLightColor(grokbotColor) ? "#111318" : "#ffffff" } }
       : rawData;
     const a = createAvatar(el, {
       character: tintedData as never,

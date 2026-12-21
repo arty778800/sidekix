@@ -24,15 +24,15 @@ export const DEFAULT_GROKBOT_COLOR = "#141519";
 
 export const GROKBOT_COLOR_PRESETS: readonly { name: string; hex: string }[] = [
   { name: "Black", hex: "#141519" },
-  { name: "White", hex: "#F5F7FA" },
-  { name: "Electric Blue", hex: "#2563EB" },
-  { name: "Coral", hex: "#F97316" },
-  { name: "Purple", hex: "#7C3AED" },
-  { name: "Emerald", hex: "#10B981" },
-  { name: "Crimson", hex: "#E11D48" },
-  { name: "Gold", hex: "#EAB308" },
-  { name: "Cyan", hex: "#06B6D4" },
-  { name: "Rose", hex: "#EC4899" },
+  { name: "White", hex: "#f5f7fa" },
+  { name: "Electric Blue", hex: "#2563eb" },
+  { name: "Coral", hex: "#f97316" },
+  { name: "Purple", hex: "#7c3aed" },
+  { name: "Emerald", hex: "#10b981" },
+  { name: "Crimson", hex: "#e11d48" },
+  { name: "Gold", hex: "#eab308" },
+  { name: "Cyan", hex: "#06b6d4" },
+  { name: "Rose", hex: "#ec4899" },
 ];
 
 export const HIDDEN_GROKBOT_IDS = new Set([
@@ -47,7 +47,7 @@ export const HIDDEN_GROKBOT_IDS = new Set([
 export function normalizeGrokBotColor(value: unknown): string {
   if (typeof value !== "string") return DEFAULT_GROKBOT_COLOR;
   const v = value.trim();
-  if (/^#[0-9a-fA-F]{6}$/.test(v)) return v.toUpperCase();
+  if (/^#[0-9a-fA-F]{6}$/.test(v)) return v.toLowerCase();
   return DEFAULT_GROKBOT_COLOR;
 }
 
@@ -734,7 +734,7 @@ export function hslToHex(h: number, s: number, l: number): string {
   else if (hue < 240) { g = x; b = c; }
   else if (hue < 300) { r = x; b = c; }
   else { r = c; b = x; }
-  const toHex = (v: number) => Math.round((v + m) * 255).toString(16).padStart(2, "0").toUpperCase();
+  const toHex = (v: number) => Math.round((v + m) * 255).toString(16).padStart(2, "0").toLowerCase();
   return "#" + toHex(r) + toHex(g) + toHex(b);
 }
 

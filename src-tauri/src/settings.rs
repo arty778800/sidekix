@@ -336,17 +336,17 @@ impl Settings {
         self.visi_figure = if VISI_FIGURES.contains(&figure.as_str()) { figure } else { DEFAULT_VISI_FIGURE.into() };
         let gmod = self.grokbot_mod.trim().to_ascii_lowercase();
         self.grokbot_mod = if GROKBOT_MODS.contains(&gmod.as_str()) { gmod } else { DEFAULT_GROKBOT_MOD.into() };
-        let gcol = self.grokbot_color.trim().to_ascii_uppercase();
+        let gcol = self.grokbot_color.trim().to_ascii_lowercase();
         let valid_hex = gcol.len() == 7 && gcol.starts_with('#') && gcol[1..].chars().all(|c| c.is_ascii_hexdigit());
         self.grokbot_color = if valid_hex { gcol } else { DEFAULT_GROKBOT_COLOR.into() };
         // Seamlessly migrate legacy coloured Grok Bot skins to unified grok-bot + matching colour.
         let legacy_color = match self.skin.as_str() {
-            "grok-white" => Some("#F5F7FA"),
-            "grok-blue" => Some("#2563EB"),
-            "grok-green" => Some("#10B981"),
-            "grok-orange" => Some("#F97316"),
-            "grok-pink" => Some("#EC4899"),
-            "grok-purple" => Some("#7C3AED"),
+            "grok-white" => Some("#f5f7fa"),
+            "grok-blue" => Some("#2563eb"),
+            "grok-green" => Some("#10b981"),
+            "grok-orange" => Some("#f97316"),
+            "grok-pink" => Some("#ec4899"),
+            "grok-purple" => Some("#7c3aed"),
             _ => None,
         };
         if let Some(col) = legacy_color {

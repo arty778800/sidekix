@@ -426,7 +426,7 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                   <p className="set-hint">Applies to Default Grok Bot and every 3D mod. Eyes adjust contrast automatically.</p>
                   <div role="radiogroup" aria-label="Grok Bot color" className="grokbot-color-row">
                     {GROKBOT_COLOR_PRESETS.map((preset) => {
-                      const active = grokbotColor === preset.hex.toUpperCase();
+                      const active = grokbotColor === preset.hex.toLowerCase();
                       return (
                         <label
                           key={preset.hex}

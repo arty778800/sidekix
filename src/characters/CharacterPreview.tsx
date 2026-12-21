@@ -210,7 +210,7 @@ function AvatarStill({ character, size, grokbotColor }: { character: Character; 
     const rawData = character.avatarData as Record<string, unknown>;
     const useColor = isModdableGrokBot(character.id) && grokbotColor;
     const data = useColor
-      ? { ...rawData, colors: { body: grokbotColor, eyes: isLightColor(grokbotColor) ? "#111318" : "#ffffff" } }
+      ? { ...rawData, colors: { body: grokbotColor.toLowerCase(), eyes: isLightColor(grokbotColor) ? "#111318" : "#ffffff" } }
       : rawData;
     const a = createAvatar(el, {
       character: data as never,

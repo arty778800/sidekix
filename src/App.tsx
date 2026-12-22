@@ -94,7 +94,7 @@ import {
   type TrayItem,
 } from "./trayTypes";
 import { Wizard } from "./Wizard";
-import { playMp3, startMic, stopMic } from "./voice";
+import { playMp3, startMic, stopMic, stopSpeech } from "./voice";
 import { setCompanionMotion, setLatched, setLatchHooks, setOrbMode, settle } from "./companion";
 import {
   buildChainContext,
@@ -1155,7 +1155,8 @@ export default function App() {
         setSpeaking(true);
         try {
           const mp3 = await speak(forVoice(reply));
-          if (mp3) await playMp3(mp3);
+          // Voice responses may have been turned off while the audio was being fetched.
+          if (mp3 && !mutedRef.current) await playMp3(mp3);
         } catch (err) {
           setError(errorText(err));
         } finally {
@@ -1527,7 +1528,24 @@ export default function App() {
     };
   }, []);
 
-    const draftRef = useRef(draft);
+    // Settings changed anywhere (main or a spawned sidekick): keep spoken replies in sync live.
+  // Turning Voice responses off also cuts off a reply that is being read aloud right now.
+  useEffect(() => {
+    const unlisten = listen<Settings>("settings-changed", (event) => {
+      const next = event.payload.muted === true;
+      setMuted(next);
+      mutedRef.current = next;
+      if (next) {
+        stopSpeech();
+        setSpeaking(false);
+      }
+    });
+    return () => {
+      void unlisten.then((stop) => stop()).catch(() => undefined);
+    };
+  }, []);
+
+  const draftRef = useRef(draft);
   draftRef.current = draft;
   const shotRef = useRef({ askAboutShot, sayLocally, askAboutArea, analyzeLast, step, endJob, show, actOnText, actOnSnip, actOnWindowShot, attachPath, attachPaths });
   shotRef.current = { askAboutShot, sayLocally, askAboutArea, analyzeLast, step, endJob, show, actOnText, actOnSnip, actOnWindowShot, attachPath, attachPaths };

@@ -103,6 +103,28 @@ let audioCtx: AudioContext | null = null;
 let micAnalyser: AnalyserNode | null = null;
 let speechAnalyser: AnalyserNode | null = null;
 let speechSource: AudioBufferSourceNode | null = null;
+// Bumped by stopSpeech(); a playMp3() still decoding when the stop lands must not start afterwards.
+let speechEpoch = 0;
+let speechResolve: (() => void) | null = null;
+
+/** Stop any spoken reply playing in this window right now (Settings > Voice > Voice responses off). */
+export function stopSpeech(): void {
+  speechEpoch += 1;
+  try {
+    speechSource?.stop();
+  } catch {
+    // The buffer may already have finished.
+  }
+  speechSource = null;
+  speechAnalyser = null;
+  if (current) {
+    current.pause();
+    current = null;
+  }
+  const resolve = speechResolve;
+  speechResolve = null;
+  resolve?.();
+}
 const levelSamples = new Uint8Array(128);
 
 function context(): AudioContext {
@@ -201,6 +223,7 @@ let current: HTMLAudioElement | null = null;
 
 /** Play MP3 from xAI through an analyser so the orb can pulse with it. */
 export async function playMp3(base64: string): Promise<void> {
+  const epoch = speechEpoch;
   current?.pause();
   try {
     speechSource?.stop();
@@ -215,6 +238,7 @@ export async function playMp3(base64: string): Promise<void> {
     const bytes = new Uint8Array(binary.length);
     for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
     const decoded = await ctx.decodeAudioData(bytes.buffer.slice(0));
+    if (epoch !== speechEpoch) return;
     const source = ctx.createBufferSource();
     const analyser = ctx.createAnalyser();
     analyser.fftSize = 256;
@@ -224,23 +248,31 @@ export async function playMp3(base64: string): Promise<void> {
     speechSource = source;
     speechAnalyser = analyser;
     return await new Promise((resolve) => {
+      speechResolve = resolve;
       source.onended = () => {
         if (speechSource === source) {
           speechSource = null;
           speechAnalyser = null;
         }
+        if (speechResolve === resolve) speechResolve = null;
         resolve();
       };
       source.start();
     });
   } catch {
     speechAnalyser = null;
+    if (epoch !== speechEpoch) return;
     const audio = new Audio(`data:audio/mpeg;base64,${base64}`);
     current = audio;
     return await new Promise((resolve) => {
-      audio.onended = () => resolve();
-      audio.onerror = () => resolve();
-      void audio.play().catch(() => resolve());
+      speechResolve = resolve;
+      const done = () => {
+        if (speechResolve === resolve) speechResolve = null;
+        resolve();
+      };
+      audio.onended = done;
+      audio.onerror = done;
+      void audio.play().catch(done);
     });
   }
 }

@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import OrbSwitch from "@/components/orb/OrbSwitch";
 import { openUrl } from "@tauri-apps/plugin-opener";
+import { listen } from "@tauri-apps/api/event";
 import { CHARACTERS, DEFAULT_CHARACTER, characterById } from "./characters/registry";
 import {
   FLUFFY_EMOTIONS,
@@ -324,10 +325,26 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
       .catch((err: unknown) => {
         if (alive) setError(errorText(err));
       });
+    // Voice responses can be flipped from another window (or the chat's mute button);
+    // follow it so a later Save here doesn't put the old value back.
+    const unlisten = listen<Settings>("settings-changed", (event) => {
+      if (alive) setSettings((current) => (current ? { ...current, muted: event.payload.muted } : current));
+    });
     return () => {
       alive = false;
+      void unlisten.then((stop) => stop()).catch(() => undefined);
     };
   }, []);
+
+  /** Voice responses applies and saves immediately (merged onto the saved settings, so unsaved edits stay unsaved). */
+  function setVoiceResponses(on: boolean) {
+    const muted = !on;
+    patch({ muted });
+    void getSettings()
+      .then((saved) => saveSettings({ ...saved, muted }))
+      .then((saved) => onSaved(saved))
+      .catch((err: unknown) => setError(errorText(err)));
+  }
 
   function patch(partial: Partial<Settings>) {
     setSettings((current) => (current ? { ...current, ...partial } : current));
@@ -718,6 +735,14 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
 
           {section === "voice" && (
             <div className="set-card">
+              <SettingSwitch
+                id="voice-responses"
+                checked={!settings.muted}
+                onChange={(checked) => setVoiceResponses(checked)}
+                hint="Read assistant replies aloud. Turn off for silent replies; push-to-talk and voice input keep working. Applies right away to Sidekix and every spawned sidekick."
+              >
+                Voice responses
+              </SettingSwitch>
               <Field id="voice" label="Voice" hint="The xAI voice Sidekix speaks with.">
                 <Choice id="voice" value={settings.voiceId} options={VOICES} onChange={(voiceId) => patch({ voiceId })} />
               </Field>
@@ -736,9 +761,6 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                 hint="Otherwise, hold Right Shift while you talk."
               >
                 Tap Right Shift to start and stop
-              </SettingSwitch>
-              <SettingSwitch id="mute" checked={settings.muted} onChange={(checked) => patch({ muted: checked })} hint="Replies stay text only.">
-                Mute spoken replies
               </SettingSwitch>
             </div>
           )}

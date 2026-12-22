@@ -1150,6 +1150,9 @@ fn save_settings(app: tauri::AppHandle, mut settings: settings::Settings) -> Res
     apply_companion_scale(&app, saved.companion_scale);
     latch::set_meld_enabled(saved.window_meld);
     buddies::rescale(&app);
+    // Tell every window (main and each spawned sidekick) so live settings such as
+    // Voice responses (muted) apply everywhere at once, without a restart.
+    let _ = app.emit("settings-changed", &saved);
     Ok(saved)
 }
 

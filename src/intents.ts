@@ -52,6 +52,9 @@ const MEDIA_ACTION: Record<MediaIntent, ActionHit> = {
 function looksLikeAnApp(name: string): boolean {
   const words = name.split(" ").filter(Boolean);
   if (words.length === 0 || words.length > 4) return false;
+  // "open YT Music and play Drake" / "open Tesla and compare…": compound requests go on to the
+  // backend fast-path or Grok instead of opening an app named "yt music and play drake".
+  if (/(?:^|\s)(?:and|then|plus|also)\s/.test(name) || /\s(?:and|then)$/.test(name)) return false;
   return !/^(?:the |a )?(?:chat|panel|chat panel|orb|menu|palette|settings|new chat|new tab|file|files)$/.test(name);
 }
 

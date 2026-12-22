@@ -340,6 +340,36 @@ pub async fn ask_grok(
             && history.last().map(|m| m.image.is_none()).unwrap_or(false);
         if no_attachments {
             if let Some(last) = history.last() {
+                // "play <song>" / "put on <song>" / "open YT Music and play <song>": look the song
+                // up and start it in the YouTube Music web app without a CLI round-trip.
+                if let Some(play) = crate::fast_play::match_play(&last.text) {
+                    let perms = app
+                        .path()
+                        .app_config_dir()
+                        .map(|dir| crate::perms::load_permissions(dir.as_path()))
+                        .ok();
+                    let allowed = perms.map(|p| !p.tool_off("open_url")).unwrap_or(true);
+                    if allowed {
+                        if let Some((video_id, song)) = crate::fast_play::resolve_song(&play.query).await {
+                            if let Ok(in_app) = crate::fast_play::open_watch(&video_id) {
+                                let what = if song.trim().is_empty() { play.label.clone() } else { song };
+                                let reply = if in_app {
+                                    format!("Playing {what} in YouTube Music.")
+                                } else {
+                                    format!("Playing {what} in YouTube Music (default browser).")
+                                };
+                                emit_provider_mode(&app, request_id, settings::PROVIDER_SUBSCRIPTION_CLI, None);
+                                let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: reply });
+                                if let Ok(mut map) = EMIT_CONTEXT.lock() {
+                                    map.remove(&request_id);
+                                }
+                                return Ok(());
+                            }
+                        }
+                    }
+                }
+            }
+            if let Some(last) = history.last() {
                 if let Some(hit) = crate::fast_open::match_fast_open(&last.text, &crate::fast_open::installed_app_exact) {
                     let perms = app
                         .path()

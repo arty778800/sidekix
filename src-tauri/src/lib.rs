@@ -19,6 +19,7 @@ mod clickpath;
 mod dropfix;
 mod engage;
 mod fast_open;
+mod fast_play;
 mod files;
 mod fullscreen;
 mod help;

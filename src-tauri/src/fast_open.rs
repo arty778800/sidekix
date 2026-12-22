@@ -61,6 +61,38 @@ const BLOCKERS: &[&str] = &[
     "close", "email", "news", "weather", "stock", "login", "log", "sign",
 ];
 
+/// Spoken aliases for installed apps whose bundle name differs from what people say.
+/// Each alias maps to candidate bundle names, tried in order.
+const APP_ALIASES: &[(&str, &[&str])] = &[
+    ("yt music", &["YT Music", "YouTube Music"]),
+    ("youtube music", &["YT Music", "YouTube Music"]),
+    ("ytmusic", &["YT Music", "YouTube Music"]),
+    ("yt", &["YT Music", "YouTube Music"]),
+    ("chrome", &["Google Chrome"]),
+    ("settings", &["System Settings", "System Preferences"]),
+    ("system settings", &["System Settings", "System Preferences"]),
+    ("preferences", &["System Settings", "System Preferences"]),
+    ("gmail", &["GMAIL & CHAT", "Gmail"]),
+    ("gmail and chat", &["GMAIL & CHAT"]),
+    ("google drive", &["Google Drive"]),
+    ("drive", &["Google Drive"]),
+    ("claude", &["Claude", "Claude Team"]),
+    ("robinhood", &["Robinhood Legend", "Robinhood"]),
+    ("webull", &["Webull Desktop", "Webull"]),
+    ("calc", &["Calculator"]),
+    ("vscode", &["Visual Studio Code"]),
+    ("vs code", &["Visual Studio Code"]),
+    ("texts", &["Messages"]),
+    ("imessage", &["Messages"]),
+    ("app store", &["App Store"]),
+];
+
+fn alias_candidates(name: &str) -> Option<&'static [&'static str]> {
+    let n = name.replace('&', "and");
+    let n = n.split_whitespace().collect::<Vec<_>>().join(" ");
+    APP_ALIASES.iter().find(|(k, _)| *k == n).map(|(_, v)| *v)
+}
+
 const KNOWN_SITES: &[(&str, &str)] = &[
     ("tesla", "https://www.tesla.com"),
     ("youtube", "https://www.youtube.com"),
@@ -220,7 +252,12 @@ pub fn match_fast_open(prompt: &str, installed_app: &dyn Fn(&str) -> Option<Stri
         .split(|c: char| c.is_whitespace())
         .map(|w| w.trim_matches(|c: char| !c.is_alphanumeric()).to_string())
         .collect();
+    let alias_target = alias_candidates(&target).is_some();
     for b in BLOCKERS {
+        // "open settings" names the System Settings app; other uses of the word stay blocked.
+        if alias_target && *b == "settings" && target == "settings" {
+            continue;
+        }
         if b.contains(' ') {
             if s.contains(b) {
                 return None;
@@ -247,13 +284,21 @@ pub fn match_fast_open(prompt: &str, installed_app: &dyn Fn(&str) -> Option<Stri
         return None;
     }
     if verb_app_ok || wants_app {
+        if let Some(cands) = alias_candidates(&target) {
+            for c in cands {
+                if let Some(name) = installed_app(&c.to_lowercase()) {
+                    return Some(FastOpen::App(name));
+                }
+            }
+        }
         if target
             .chars()
-            .all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '.' || c == '+')
+            .all(|c| c.is_alphanumeric() || c == ' ' || c == '-' || c == '.' || c == '+' || c == '&')
         {
             if let Some(name) = installed_app(&target) {
                 return Some(FastOpen::App(name));
             }
+            // Trailing spaces in bundle names ("GMAIL & CHAT ") and case are ignored by the lookup.
         }
     }
     None
@@ -281,7 +326,7 @@ pub fn installed_app_exact(name: &str) -> Option<String> {
         let mut paths: Vec<std::path::PathBuf> = entries.flatten().map(|e| e.path()).collect();
         let subdirs: Vec<std::path::PathBuf> = paths
             .iter()
-            .filter(|p| p.is_dir() && p.extension().is_none())
+            .filter(|p| p.is_dir() && p.extension().and_then(|e| e.to_str()) != Some("app"))
             .cloned()
             .collect();
         for d in subdirs {
@@ -294,8 +339,8 @@ pub fn installed_app_exact(name: &str) -> Option<String> {
                 continue;
             }
             if let Some(stem) = path.file_stem().and_then(|s| s.to_str()) {
-                if stem.to_lowercase() == want {
-                    return Some(stem.to_string());
+                if stem.trim().to_lowercase() == want.trim() {
+                    return Some(stem.trim().to_string());
                 }
             }
         }
@@ -356,6 +401,36 @@ mod tests {
     }
 
     #[test]
+    fn alias_app_requests() {
+        fn mac_apps(name: &str) -> Option<String> {
+            match name.trim() {
+                "yt music" => Some("YT Music".into()),
+                "google chrome" => Some("Google Chrome".into()),
+                "system settings" => Some("System Settings".into()),
+                "gmail & chat" => Some("GMAIL & CHAT".into()),
+                "google drive" => Some("Google Drive".into()),
+                "messages" => Some("Messages".into()),
+                "safari" => Some("Safari".into()),
+                _ => None,
+            }
+        }
+        let a = |p: &str| match_fast_open(p, &mac_apps);
+        assert_eq!(a("open YT Music"), Some(FastOpen::App("YT Music".into())));
+        assert_eq!(a("open YouTube Music"), Some(FastOpen::App("YT Music".into())));
+        assert_eq!(a("launch the YT Music app"), Some(FastOpen::App("YT Music".into())));
+        assert_eq!(a("open chrome"), Some(FastOpen::App("Google Chrome".into())));
+        assert_eq!(a("open settings"), Some(FastOpen::App("System Settings".into())));
+        assert_eq!(a("open messages"), Some(FastOpen::App("Messages".into())));
+        // Aliases for apps that aren't installed are not fast-pathed.
+        // Known website names still open the website, as before.
+        assert_eq!(a("open robinhood"), Some(FastOpen::Url("https://robinhood.com".into())));
+        // Compound requests still go to the AI.
+        assert_eq!(a("open YT Music and play Drake"), None);
+        assert_eq!(a("open tesla.com and compare the Model Y trims"), None);
+        assert_eq!(a("open settings and turn on dark mode"), None);
+    }
+
+    #[test]
     fn negative_requests_go_to_the_cli() {
         for p in [
             "open tesla.com and check the Model Y price",
@@ -365,7 +440,6 @@ mod tests {
             "search for tesla on google",
             "open youtube and search for cats",
             "open the file report.pdf",
-            "open settings",
             "open chat",
             "open spotify and play music",
             "write a script that opens tesla.com",

@@ -135,6 +135,16 @@ unsafe extern "C" {
         wheel_count: u32,
         ...
     ) -> *mut c_void;
+    // Non-variadic (macOS 10.13+). The variadic CGEventCreateScrollWheelEvent passes its wheel
+    // values differently on arm64 (variadic args go on the stack), so pixel scrolls use this one.
+    unsafe fn CGEventCreateScrollWheelEvent2(
+        source: *const c_void,
+        units: u32,
+        wheel_count: u32,
+        wheel1: i32,
+        wheel2: i32,
+        wheel3: i32,
+    ) -> *mut c_void;
     unsafe fn CGEventCreateKeyboardEvent(
         source: *const c_void,
         virtual_key: u16,
@@ -1431,6 +1441,27 @@ pub fn mouse_wheel(delta: i32) {
             K_CG_SCROLL_EVENT_UNIT_LINE,
             1,
             lines,
+        )) {
+            CGEventPost(K_CG_HID_EVENT_TAP, ev.as_ptr() as *mut c_void);
+        }
+    }
+}
+
+/// Smooth pixel scroll at the current pointer location (HID tap). Negative = scroll down,
+/// positive = scroll up. Used by the native "scroll this page" glide (fast_scroll.rs).
+pub fn scroll_pixels_hid(pixels: i32) {
+    if pixels == 0 {
+        return;
+    }
+    const K_CG_SCROLL_EVENT_UNIT_PIXEL: u32 = 0;
+    unsafe {
+        if let Some(ev) = CfOwned::new(CGEventCreateScrollWheelEvent2(
+            std::ptr::null(),
+            K_CG_SCROLL_EVENT_UNIT_PIXEL,
+            1,
+            pixels,
+            0,
+            0,
         )) {
             CGEventPost(K_CG_HID_EVENT_TAP, ev.as_ptr() as *mut c_void);
         }

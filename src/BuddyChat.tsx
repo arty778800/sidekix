@@ -7,6 +7,8 @@ import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
 import { askGrok, cancelRequest, errorText, type ActiveProviderMode } from "./api";
+import { buddyChainGet } from "./buddyScope";
+import { buildChainContext, type ChainItem } from "./latch";
 import { characterById, DEFAULT_CHARACTER } from "./characters/registry";
 import { SpectrumBorder } from "@/components/orb/SpectrumBorder";
 
@@ -77,6 +79,7 @@ export function BuddyChat() {
   const [busy, setBusy] = useState(false);
   const [status, setStatus] = useState("");
   const [pill, setPill] = useState<{ mode: ActiveProviderMode; label: string; flavor?: string; reason?: string } | null>(null);
+  const chainRef = useRef<ChainItem[]>([]);
   const requestRef = useRef(0);
   const counter = useRef(0);
   const threadRef = useRef<HTMLOListElement>(null);
@@ -92,7 +95,9 @@ export function BuddyChat() {
 
   useEffect(() => {
     void refresh();
+    void buddyChainGet<ChainItem>().then((items) => { if (Array.isArray(items)) chainRef.current = items; }).catch(() => undefined);
     const stops = [
+      listen<ChainItem[]>("buddy-chain", (event) => { if (Array.isArray(event.payload)) chainRef.current = event.payload; }),
       listen("buddy-chat-shown", () => {
         void refresh();
         window.setTimeout(() => inputRef.current?.focus(), 50);
@@ -153,9 +158,17 @@ export function BuddyChat() {
       },
     );
     try {
+      const chainCtx = chainRef.current.length ? buildChainContext(chainRef.current) : null;
+      const outgoing = history.map((t, idx) =>
+        idx === history.length - 1 && t.role === "user" && chainCtx
+          ? { role: t.role, content: `${chainCtx.text}
+
+My question: ${t.content}`, imageDataUrl: chainCtx.image || undefined }
+          : { role: t.role, content: t.content },
+      );
       await askGrok(
         requestId,
-        history.map((t) => ({ role: t.role, content: t.content })),
+        outgoing,
         false,
         (piece) => {
           setTurns((current) => {

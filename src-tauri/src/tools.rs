@@ -236,6 +236,36 @@ pub const TOOLS: &[ToolSpec] = &[
         description: crate::ui_tree::PREVIEW_DESCRIPTION,
         parameters: crate::ui_tree::preview_parameters,
     },
+    ToolSpec {
+        name: crate::cdp::WEB_LOOK,
+        description: crate::cdp::WEB_LOOK_DESCRIPTION,
+        parameters: crate::cdp::web_look_parameters,
+    },
+    ToolSpec {
+        name: crate::cdp::WEB_CLICK,
+        description: crate::cdp::WEB_CLICK_DESCRIPTION,
+        parameters: crate::cdp::web_click_parameters,
+    },
+    ToolSpec {
+        name: crate::cdp::WEB_DRAG,
+        description: crate::cdp::WEB_DRAG_DESCRIPTION,
+        parameters: crate::cdp::web_drag_parameters,
+    },
+    ToolSpec {
+        name: crate::cdp::WEB_KEY_HOLD,
+        description: crate::cdp::WEB_KEY_HOLD_DESCRIPTION,
+        parameters: crate::cdp::web_key_hold_parameters,
+    },
+    ToolSpec {
+        name: crate::cdp::WEB_TYPE,
+        description: crate::cdp::WEB_TYPE_DESCRIPTION,
+        parameters: crate::cdp::web_type_parameters,
+    },
+    ToolSpec {
+        name: crate::cdp::WEB_EVAL,
+        description: crate::cdp::WEB_EVAL_DESCRIPTION,
+        parameters: crate::cdp::web_eval_parameters,
+    },
 ];
 
 /// The function tools in the Responses API shape.
@@ -326,6 +356,12 @@ pub async fn run(ctx: &ToolCtx<'_>, name: &str, arguments: &str) -> String {
         crate::ui_tree::INSPECT_TOOL => crate::ui_tree::inspect_window_ui(ctx, &args).await,
         crate::ui_tree::ACT_TOOL => crate::ui_tree::act_on_ui_element(ctx, &args).await,
         crate::ui_tree::PREVIEW_TOOL => crate::ui_tree::present_preview(ctx, &args).await,
+        crate::cdp::WEB_LOOK => crate::cdp::web_look(ctx, &args).await,
+        crate::cdp::WEB_CLICK => crate::cdp::web_click(ctx, &args).await,
+        crate::cdp::WEB_DRAG => crate::cdp::web_drag(ctx, &args).await,
+        crate::cdp::WEB_KEY_HOLD => crate::cdp::web_key_hold(ctx, &args).await,
+        crate::cdp::WEB_TYPE => crate::cdp::web_type(ctx, &args).await,
+        crate::cdp::WEB_EVAL => crate::cdp::web_eval(ctx, &args).await,
         _ => Err(format!("Sidekix does not have a tool named {name}.")),
         }
     };

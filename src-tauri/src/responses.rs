@@ -311,7 +311,7 @@ pub fn instructions(settings: &Settings, research: bool, workspace: &str, contex
 fn permission_guide(perms: &std::sync::Mutex<crate::perms::Permissions>) -> String {
     let perms = perms.lock().unwrap_or_else(|poisoned| poisoned.into_inner());
     let skill = if perms.tool_off(crate::engage::ACT) { "" } else { crate::engage::SKILL_NOTE };
-    format!("{}{}{}", permission_notes(&perms), crate::ui_tree::UNIVERSAL_CONTEXT_NOTE, skill)
+    format!("{}{}{}{}", permission_notes(&perms), crate::ui_tree::UNIVERSAL_CONTEXT_NOTE, skill, crate::cdp::WEB_LINKED_SKILL_NOTE)
 }
 
 fn permission_notes(perms: &crate::perms::Permissions) -> String {
@@ -422,8 +422,10 @@ pub async fn ask(
     let mut sources: Vec<Source> = Vec::new();
     let ctx = ToolCtx::new(host, &context);
     let connectors = crate::mcp::offer(&host.config_dir()).await;
+    let owner = crate::buddies::chat_for_request(host.request_id());
     let guide = instructions(settings, research, &crate::files::plain(&ctx.workspace), &context)
         + &permission_guide(&ctx.perms)
+        + &crate::cdp::prompt_status_note(&owner)
         + &connector_notes(&connectors);
 
     for round in 0..MAX_ROUNDS {

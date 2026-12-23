@@ -10,6 +10,7 @@ mod arrange;
 mod buddies;
 mod apps;
 mod brain;
+mod cdp;
 mod chat;
 mod diag;
 mod connectors;
@@ -20,6 +21,7 @@ mod dropfix;
 mod engage;
 mod fast_open;
 mod fast_play;
+mod fast_scroll;
 mod files;
 mod fullscreen;
 mod help;
@@ -380,6 +382,9 @@ pub fn run() {
             latch::latch_preview_off,
             latch::latch_attach,
             latch::latch_detach,
+            cdp::cdp_launch_chrome,
+            cdp::cdp_web_link_status,
+            cdp::cdp_rebind,
             latch::latch_hold,
             latch::latch_watch,
             latch::latch_next_target,

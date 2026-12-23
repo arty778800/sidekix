@@ -712,7 +712,8 @@ pub async fn inspect_window_ui(ctx: &ToolCtx<'_>, args: &Value) -> Result<String
         .unwrap_or(DEFAULT_MAX_NODES)
         .clamp(MIN_MAX_NODES, MAX_MAX_NODES);
 
-    let hwnd = crate::engage::pick_window(wanted, stack_index)?;
+    let owner = crate::buddies::chat_for_request(ctx.host.request_id());
+    let hwnd = crate::engage::pick_window(&owner, wanted, stack_index)?;
     let (title, process) = crate::winctx::describe(hwnd);
     ctx.host.step(&format!(
         "Inspecting UI of {}",

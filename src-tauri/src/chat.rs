@@ -336,6 +336,35 @@ pub async fn ask_grok(
     // SuperGrok CLI speed-up: simple one-shot "open a website / app" requests are done
     // natively right away instead of waiting on the CLI agent's reasoning and tool search.
     if subscription_cli && !research {
+        // "Open Sidekix chrome" / "launch sidekix chrome" / "new sidekix chrome window": launch the
+        // managed Sidekix Chrome (CDP) natively. Checked BEFORE fast_play / fast_open and regardless
+        // of attachments, because a melded sidekick's question arrives wrapped in window context
+        // (and often a window screenshot), which used to send it to the CLI agent that opened
+        // Sidekix.app instead.
+        if let Some(last) = history.last().filter(|m| m.role == "user") {
+            if let Some(url) = crate::fast_open::match_sidekix_chrome(&last.text) {
+                let perms = app
+                    .path()
+                    .app_config_dir()
+                    .map(|dir| crate::perms::load_permissions(dir.as_path()))
+                    .ok();
+                let allowed = perms.map(|p| !p.tool_off("open_app")).unwrap_or(true);
+                if allowed {
+                    let launched = match app.path().app_config_dir() {
+                        Ok(dir) => crate::cdp::launch_sidekix_chrome_in(&dir, url.as_deref(), true).await,
+                        Err(e) => Err(format!("Could not find Sidekix config folder: {e}")),
+                    };
+                    if let Ok(info) = launched {
+                        emit_provider_mode(&app, request_id, settings::PROVIDER_SUBSCRIPTION_CLI, None);
+                        let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: info.message });
+                        if let Ok(mut map) = EMIT_CONTEXT.lock() {
+                            map.remove(&request_id);
+                        }
+                        return Ok(());
+                    }
+                }
+            }
+        }
         let no_attachments = context.as_ref().map(|c| c.is_empty()).unwrap_or(true)
             && history.last().map(|m| m.image.is_none()).unwrap_or(false);
         if no_attachments {
@@ -379,6 +408,7 @@ pub async fn ask_grok(
                     let tool = match &hit {
                         crate::fast_open::FastOpen::Url(_) => "open_url",
                         crate::fast_open::FastOpen::App(_) => "open_app",
+                        crate::fast_open::FastOpen::SidekixChrome(_) => "open_app",
                     };
                     let allowed = perms.map(|p| !p.tool_off(tool)).unwrap_or(true);
                     if allowed {
@@ -388,6 +418,14 @@ pub async fn ask_grok(
                             }
                             crate::fast_open::FastOpen::App(name) => {
                                 crate::apps::open_app(name).map(|_| format!("Opened {name}."))
+                            }
+                            crate::fast_open::FastOpen::SidekixChrome(url) => {
+                                match app.path().app_config_dir() {
+                                    Ok(dir) => crate::cdp::launch_sidekix_chrome_in(&dir, url.as_deref(), true)
+                                        .await
+                                        .map(|info| info.message),
+                                    Err(e) => Err(format!("Could not find Sidekix config folder: {e}")),
+                                }
                             }
                         };
                         if let Ok(reply) = opened {
@@ -399,6 +437,72 @@ pub async fn ask_grok(
                             return Ok(());
                         }
                     }
+                }
+            }
+        }
+    }
+    // Native "scroll this page" / "pause scroll" on macOS. The SuperGrok CLI agent has
+    // no Sidekix window tools; it scrolled Safari with JavaScript via Apple Events, which Chrome
+    // web apps refuse, and its own process can't post scroll events. Sidekix glides the stuck
+    // window itself at the aboutMe speed (90 px/s), continuously, until pause/stop.
+    #[cfg(target_os = "macos")]
+    if !research {
+        if let Some(last) = history.last().filter(|m| m.role == "user") {
+            if let Some(cmd) = crate::fast_scroll::match_scroll(&last.text) {
+                use crate::fast_scroll::ScrollCommand;
+                let bare = crate::fast_scroll::is_bare_stop(&last.text);
+                let reply: Option<String> = match cmd {
+                    ScrollCommand::Stop if bare && !crate::fast_scroll::any_running() => None,
+                    ScrollCommand::Stop => {
+                        let owner = crate::buddies::chat_for_request(request_id);
+                        let hwnd = scroll_target_window(&owner);
+                        let was = crate::fast_scroll::stop_routed(&owner, hwnd).await;
+                        Some(if was { "Scroll paused.".to_string() } else { "Nothing is scrolling right now.".to_string() })
+                    }
+                    ScrollCommand::Start { down } => {
+                        let perms = app
+                            .path()
+                            .app_config_dir()
+                            .map(|dir| crate::perms::load_permissions(dir.as_path()))
+                            .ok();
+                        let allowed = perms.map(|p| !p.tool_off(crate::engage::ACT)).unwrap_or(true);
+                        if !allowed {
+                            None
+                        } else {
+                            let owner = crate::buddies::chat_for_request(request_id);
+                            let mut target = crate::latch::anchor_for(&owner);
+                            if target == 0 || !crate::winctx::exists(target) {
+                                target = crate::latch::meld_work_area_for(&owner).first().copied().unwrap_or(0);
+                            }
+                            if target == 0 || !crate::winctx::exists(target) {
+                                target = crate::macos_win::front_target_skipping(&[]).unwrap_or(0);
+                            }
+                            if target == 0 {
+                                Some("I couldn't find a window to scroll. Stick me to the page's window and ask again.".to_string())
+                            } else {
+                                let speed = crate::fast_scroll::speed_from_about_me(&settings.about_me);
+                                match crate::fast_scroll::start_routed(&owner, target, down, speed).await {
+                                    Ok((title, _via)) => {
+                                        let name = if title.trim().is_empty() { "the page".to_string() } else { title };
+                                        let dir = if down { "down" } else { "up" };
+                                        Some(format!(
+                                            "Scrolling {name} {dir} with a continuous smooth glide at {} pixels per second. Say \"pause scroll\" to stop.",
+                                            speed.round() as i64
+                                        ))
+                                    }
+                                    Err(e) => Some(e),
+                                }
+                            }
+                        }
+                    }
+                };
+                if let Some(reply) = reply {
+                    emit_provider_mode(&app, request_id, &route, None);
+                    let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: reply });
+                    if let Ok(mut map) = EMIT_CONTEXT.lock() {
+                        map.remove(&request_id);
+                    }
+                    return Ok(());
                 }
             }
         }
@@ -634,4 +738,18 @@ mod tests {
         }]);
         assert!(err.is_err());
     }
+}
+
+/// Window a native scroll request applies to: the window this sidekick is stuck to, else the
+/// front window that isn't Sidekix.
+#[cfg(target_os = "macos")]
+fn scroll_target_window(owner: &str) -> isize {
+    let mut target = crate::latch::anchor_for(owner);
+    if target == 0 || !crate::winctx::exists(target) {
+        target = crate::latch::meld_work_area_for(owner).first().copied().unwrap_or(0);
+    }
+    if target == 0 || !crate::winctx::exists(target) {
+        target = crate::macos_win::front_target_skipping(&[]).unwrap_or(0);
+    }
+    target
 }

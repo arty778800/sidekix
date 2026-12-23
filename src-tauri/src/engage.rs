@@ -546,8 +546,8 @@ pub(crate) fn same_frame(a: (i32, i32, i32, i32), b: (i32, i32, i32, i32)) -> bo
 
 // ---------------------------------------------------------------- running the tools
 
-pub(crate) fn pick_window(wanted: &str, stack_index: Option<usize>) -> Result<isize, String> {
-    let work_area = crate::latch::meld_work_area();
+pub(crate) fn pick_window(owner: &str, wanted: &str, stack_index: Option<usize>) -> Result<isize, String> {
+    let work_area = crate::latch::meld_work_area_for(owner);
     if let Some(idx) = stack_index {
         if work_area.is_empty() {
             return Err("No melded work area is active right now.".into());
@@ -625,7 +625,8 @@ fn look_at(ctx: &ToolCtx<'_>, hwnd: isize, with_text: bool) -> Result<String, St
             text.push_str(&format!(" Note: {msg}{hint}"));
         }
     }
-    let work_area = crate::latch::meld_work_area();
+    let owner = crate::buddies::chat_for_request(ctx.host.request_id());
+    let work_area = crate::latch::meld_work_area_for(&owner);
     if !work_area.is_empty() {
         text.push_str(&format!(
             "\nMelded work area ({} window{}; call window_look with stack_index or window to view/switch to any of them):",
@@ -660,7 +661,8 @@ pub async fn look(ctx: &ToolCtx<'_>, args: &Value) -> Result<String, String> {
     }
     let wanted = args.get("window").and_then(Value::as_str).unwrap_or("");
     let stack_index = args.get("stack_index").and_then(Value::as_u64).map(|n| n as usize);
-    let hwnd = pick_window(wanted, stack_index)?;
+    let owner = crate::buddies::chat_for_request(ctx.host.request_id());
+    let hwnd = pick_window(&owner, wanted, stack_index)?;
     let (title, _) = crate::winctx::describe(hwnd);
     ctx.host.step(&format!("Looking at {}", title.chars().take(40).collect::<String>()));
     look_at(ctx, hwnd, true)

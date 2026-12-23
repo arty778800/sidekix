@@ -408,10 +408,11 @@ pub fn yt_music_app() -> Option<std::path::PathBuf> {
             }
         }
     }
-    // Prefer the exact Dock name "YT Music".
+    // Prefer a Chrome YouTube Music app over a Safari one, then the exact Dock name "YT Music".
     found.sort_by_key(|p| {
         let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").trim().to_lowercase();
-        if stem == "yt music" { 0 } else { 1 }
+        let chrome = if web_app_kind(p) == WebAppKind::ChromePwa { 0 } else { 1 };
+        (chrome, if stem == "yt music" { 0 } else { 1 })
     });
     found.into_iter().next()
 }
@@ -421,21 +422,121 @@ pub fn yt_music_app() -> Option<std::path::PathBuf> {
     None
 }
 
+/// What kind of installed web app an `.app` bundle is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum WebAppKind {
+    /// Chrome "Install app" / shortcut bundle (has `CrAppModeShortcutID`, usually under
+    /// `~/Applications/Chrome Apps.localized`).
+    ChromePwa,
+    /// Safari "Add to Dock" web app (`com.apple.Safari.WebApp.*`).
+    SafariWebApp,
+    Unknown,
+}
+
+/// Classify a web-app bundle from its path and its `Contents/Info.plist` bytes (XML or binary).
+pub fn classify_web_app(path: &std::path::Path, info_plist: Option<&[u8]>) -> WebAppKind {
+    let contains = |needle: &str| {
+        info_plist
+            .map(|b| b.windows(needle.len()).any(|w| w == needle.as_bytes()))
+            .unwrap_or(false)
+    };
+    let in_chrome_apps = path
+        .components()
+        .any(|c| c.as_os_str().to_string_lossy() == "Chrome Apps.localized");
+    if in_chrome_apps || contains("CrAppModeShortcutID") || contains("com.google.Chrome.app.") {
+        WebAppKind::ChromePwa
+    } else if contains("com.apple.Safari.WebApp") {
+        WebAppKind::SafariWebApp
+    } else {
+        WebAppKind::Unknown
+    }
+}
+
+pub fn web_app_kind(app: &std::path::Path) -> WebAppKind {
+    let plist = std::fs::read(app.join("Contents").join("Info.plist")).ok();
+    classify_web_app(app, plist.as_deref())
+}
+
+/// AppleScript: find the Chrome YouTube Music app window (a music.youtube.com window that is not a
+/// regular Chrome window: app windows have no close button) and navigate it to the watch URL.
+/// `open -a <Chrome PWA> <url>` ignores the URL and opens a new Home window instead.
+#[cfg(target_os = "macos")]
+const CHROME_PWA_NAV_SCRIPT: &str = r#"on run argv
+set targetUrl to item 1 of argv
+if application "Google Chrome" is not running then return "none"
+tell application "Google Chrome"
+repeat with w in windows
+try
+set u to URL of active tab of w
+if u starts with "https://music.youtube.com" then
+if (closeable of w is false) or (resizable of w is false) then
+set URL of active tab of w to targetUrl
+set index of w to 1
+return "ok"
+end if
+end if
+end try
+end repeat
+end tell
+return "none"
+end run"#;
+
+/// Navigate the Chrome YouTube Music app window to `url`, retrying while the app starts up.
+#[cfg(target_os = "macos")]
+fn chrome_pwa_navigate(url: &str, attempts: u32) -> bool {
+    for i in 0..attempts {
+        if i > 0 {
+            std::thread::sleep(std::time::Duration::from_millis(250));
+        }
+        let out = std::process::Command::new("osascript")
+            .arg("-e")
+            .arg(CHROME_PWA_NAV_SCRIPT)
+            .arg(url)
+            .output();
+        if let Ok(o) = out {
+            if o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ok" {
+                return true;
+            }
+        }
+    }
+    false
+}
+
 /// Open a YouTube Music watch URL in the YT Music web app (or the default browser).
+/// Returns Ok(true) when it opened in the installed web app.
 pub fn open_watch(video_id: &str) -> Result<bool, String> {
     let url = format!("https://music.youtube.com/watch?v={video_id}");
     #[cfg(target_os = "macos")]
     {
         if let Some(app) = yt_music_app() {
-            let ok = std::process::Command::new("open")
-                .arg("-a")
-                .arg(&app)
-                .arg(&url)
-                .status()
-                .map(|s| s.success())
-                .unwrap_or(false);
-            if ok {
-                return Ok(true);
+            if web_app_kind(&app) == WebAppKind::ChromePwa {
+                // Reuse the running Chrome YouTube Music window when there is one.
+                if chrome_pwa_navigate(&url, 1) {
+                    let _ = std::process::Command::new("open").arg("-a").arg(&app).status();
+                    return Ok(true);
+                }
+                // Not running (or no window yet): launch the app, then navigate its window.
+                let launched = std::process::Command::new("open")
+                    .arg("-a")
+                    .arg(&app)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if launched && chrome_pwa_navigate(&url, 24) {
+                    let _ = std::process::Command::new("open").arg("-a").arg(&app).status();
+                    return Ok(true);
+                }
+            } else {
+                let ok = std::process::Command::new("open")
+                    .arg("-a")
+                    .arg(&app)
+                    .arg(&url)
+                    .status()
+                    .map(|s| s.success())
+                    .unwrap_or(false);
+                if ok {
+                    return Ok(true);
+                }
             }
         }
         crate::apps::open_url(&url)?;
@@ -495,6 +596,36 @@ mod tests {
             "play youtube.com",
         ] {
             assert_eq!(q(p), None, "should not fast-path: {p}");
+        }
+    }
+
+    #[test]
+    fn classifies_web_apps() {
+        use std::path::Path;
+        let chrome_plist = br#"<plist><dict><key>CrAppModeShortcutID</key><string>cinhimbnkkaeohfgghhklpknlkffjgod</string></dict></plist>"#;
+        let safari_plist = br#"<plist><dict><key>CFBundleIdentifier</key><string>com.apple.Safari.WebApp.D1A14805</string></dict></plist>"#;
+        assert_eq!(
+            classify_web_app(Path::new("/Users/a/Applications/Chrome Apps.localized/YouTube Music.app"), Some(chrome_plist)),
+            WebAppKind::ChromePwa
+        );
+        // Path alone identifies Chrome apps even if the plist can't be read.
+        assert_eq!(
+            classify_web_app(Path::new("/Users/a/Applications/Chrome Apps.localized/YouTube Music.app"), None),
+            WebAppKind::ChromePwa
+        );
+        assert_eq!(classify_web_app(Path::new("/Users/a/Applications/YT Music.app"), Some(chrome_plist)), WebAppKind::ChromePwa);
+        assert_eq!(classify_web_app(Path::new("/Users/a/Applications/YT Music.app"), Some(safari_plist)), WebAppKind::SafariWebApp);
+        assert_eq!(classify_web_app(Path::new("/Applications/Other.app"), None), WebAppKind::Unknown);
+    }
+
+    #[test]
+    fn chrome_pwa_script_targets_app_windows() {
+        // The navigation script must set the URL of the existing app window, never open a new one.
+        #[cfg(target_os = "macos")]
+        {
+            assert!(CHROME_PWA_NAV_SCRIPT.contains("set URL of active tab of w to targetUrl"));
+            assert!(CHROME_PWA_NAV_SCRIPT.contains("closeable of w is false"));
+            assert!(!CHROME_PWA_NAV_SCRIPT.contains("make new"));
         }
     }
 

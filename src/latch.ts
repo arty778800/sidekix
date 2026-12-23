@@ -162,3 +162,27 @@ export function buildChainContext(chain: ChainItem[]): { text: string; image: st
     dropped,
   };
 }
+
+export interface WebLinkStatus {
+  linked: boolean;
+  owner: string;
+  hwnd: number;
+  port: number;
+  targetId: string;
+  title: string;
+  url: string;
+}
+
+export interface ChromeLaunchInfo {
+  port: number;
+  url: string;
+  alreadyRunning: boolean;
+  message: string;
+}
+
+export const cdpLaunchChrome = (url?: string, newWindow = true) =>
+  invoke<ChromeLaunchInfo>("cdp_launch_chrome", { url: url ?? null, newWindow });
+
+export const cdpWebLinkStatus = () => invoke<WebLinkStatus>("cdp_web_link_status");
+
+export const cdpRebind = () => invoke<WebLinkStatus>("cdp_rebind");

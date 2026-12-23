@@ -186,6 +186,12 @@ const TOOL_LABELS: &[(&str, &str, &str)] = &[
     ("open_url", "Open web pages", "Open a page in the browser."),
     ("window_look", "Look at windows", "See a window on your screen to find what to click or type."),
     ("window_act", "Use windows", "Click, type, press keys and scroll inside a window you have open, after you allow it."),
+    ("web_look", "Look at Web-linked pages", "Capture fast screenshots of this sidekick's Web-linked Chrome window over CDP."),
+    ("web_click", "Click in Web-linked pages", "Send parallel CDP clicks inside this sidekick's Web-linked Chrome window without moving your mouse."),
+    ("web_drag", "Drag in Web-linked pages", "Send parallel CDP mouse drags inside this sidekick's Web-linked Chrome window."),
+    ("web_key_hold", "Hold keys in Web-linked pages", "Hold one or more keys simultaneously inside this sidekick's Web-linked Chrome window."),
+    ("web_type", "Type in Web-linked pages", "Type text directly into this sidekick's Web-linked Chrome window over CDP."),
+    ("web_eval", "Inspect Web-linked page JS", "Run short JavaScript expressions in this sidekick's Web-linked Chrome window."),
 ];
 
 #[derive(Debug, Serialize)]

@@ -10,6 +10,7 @@
 pub enum FastOpen {
     Url(String),
     App(String),
+    SidekixChrome(Option<String>),
 }
 
 const LEAD_INS: &[&str] = &[
@@ -184,9 +185,96 @@ fn known_site(name: &str) -> Option<String> {
         .map(|(_, url)| url.to_string())
 }
 
+/// The user's own words: stuck-window / screenshot prompts wrap the question and end with
+/// "My question: <words>" (or "My question about it: <words>").
+fn user_words(text: &str) -> &str {
+    let mut idx = None;
+    for marker in ["My question about it:", "My question:"] {
+        if let Some(i) = text.rfind(marker) {
+            idx = Some(i + marker.len());
+            break;
+        }
+    }
+    let s = match idx {
+        Some(i) => &text[i..],
+        None => text,
+    };
+    let s = s.trim();
+    s.strip_suffix("Answer that, using what's on screen.").unwrap_or(s).trim()
+}
+
+/// Match a request to open / launch Sidekix Chrome (the managed CDP Chrome).
+/// Returns Some(url) when it matches (url is the optional "... to <url>" target).
+/// Case-insensitive; ignores lead-ins ("hey grok", "please", ...), trailing "please" / "for me",
+/// and the stuck-window / screenshot context wrapper added while SIDEKIX is melded.
+/// Checked before any installed-app lookup so "Sidekix chrome" is never treated as Sidekix.app.
+pub fn match_sidekix_chrome(prompt: &str) -> Option<Option<String>> {
+    let raw = user_words(prompt);
+    if raw.is_empty() || raw.len() > 300 || raw.contains('\n') {
+        return None;
+    }
+    let mut s = raw.to_lowercase().replace(['\u{2019}', '\u{2018}'], "'");
+    s = s.trim_matches(|c: char| c == '"' || c == '\u{201c}' || c == '\u{201d}').trim().to_string();
+    s = s.trim_end_matches(['.', '!', '?', ' ']).to_string();
+    let mut s = strip_lead_ins(s.trim()).to_string();
+    if let Some(rest) = s.strip_prefix(',') {
+        s = strip_lead_ins(rest.trim_start()).to_string();
+    }
+    for tail in [" please", " for me", " now"] {
+        if let Some(rest) = s.strip_suffix(tail) {
+            s = rest.trim_end().to_string();
+        }
+    }
+    s = s.trim_end_matches(['.', '!', '?', ' ']).to_string();
+    let s = s.split_whitespace().collect::<Vec<_>>().join(" ");
+
+    // Optional "... to <url>" target.
+    let (head, url) = match s.split_once(" to ") {
+        Some((h, u)) => {
+            let u = u.trim();
+            (h.trim().to_string(), if u.is_empty() { None } else { Some(u.to_string()) })
+        }
+        None => (s.clone(), None),
+    };
+    let toks: Vec<&str> = head.split(' ').filter(|t| !t.is_empty()).collect();
+    if toks.is_empty() {
+        return None;
+    }
+    let mut i = 0;
+    let two = |a: &str, b: &str| toks.first() == Some(&a) && toks.get(1) == Some(&b);
+    if two("open", "up") || two("pull", "up") || two("bring", "up") || two("show", "me") {
+        i = 2;
+    } else if matches!(toks[0], "open" | "launch" | "start" | "show" | "load" | "new" | "create") {
+        i = 1;
+    } else {
+        return None;
+    }
+    while i < toks.len() && matches!(toks[i], "a" | "the" | "new" | "another") {
+        i += 1;
+    }
+    if toks.get(i) != Some(&"sidekix") {
+        return None;
+    }
+    i += 1;
+    if !matches!(toks.get(i), Some(&"chrome") | Some(&"browser")) {
+        return None;
+    }
+    i += 1;
+    if matches!(toks.get(i), Some(&"window") | Some(&"app")) {
+        i += 1;
+    }
+    if i != toks.len() {
+        return None;
+    }
+    Some(url)
+}
+
 /// Match a plain one-shot open request. The installed_app callback answers whether a name is an
 /// installed app (exact, case-insensitive) and returns its display name.
 pub fn match_fast_open(prompt: &str, installed_app: &dyn Fn(&str) -> Option<String>) -> Option<FastOpen> {
+    if let Some(url) = match_sidekix_chrome(prompt) {
+        return Some(FastOpen::SidekixChrome(url));
+    }
     let raw = prompt.trim();
     if raw.is_empty() || raw.len() > 120 || raw.contains('\n') {
         return None;
@@ -451,6 +539,53 @@ mod tests {
             "pull up the tesla website, then log in",
         ] {
             assert_eq!(m(p), None, "should not fast-path: {p}");
+        }
+    }
+
+    #[test]
+    fn sidekix_chrome_shortcut_is_not_hijacked_by_sidekix_app() {
+        // Pretend "Sidekix" (and even "Sidekix Chrome") are installed apps.
+        fn with_sidekix(name: &str) -> Option<String> {
+            match name.trim() {
+                "sidekix" => Some("Sidekix".into()),
+                "sidekix chrome" => Some("Sidekix".into()),
+                "safari" => Some("Safari".into()),
+                _ => None,
+            }
+        }
+        let w = |p: &str| match_fast_open(p, &with_sidekix);
+        let chrome = Some(FastOpen::SidekixChrome(None));
+        for p in [
+            "Open Sidekix chrome",
+            "open sidekix chrome",
+            "OPEN SIDEKIX CHROME",
+            "Open Sidekix Chrome.",
+            "launch sidekix chrome",
+            "start sidekix chrome",
+            "new sidekix chrome window",
+            "open a sidekix chrome window",
+            "open a new sidekix chrome window",
+            "hey grok open sidekix chrome",
+            "Hey Grok, open Sidekix Chrome please",
+            "please open sidekix chrome for me",
+            "can you open sidekix chrome?",
+            "open sidekix browser",
+        ] {
+            assert_eq!(w(p), chrome, "should launch Sidekix Chrome: {p}");
+            assert_eq!(match_sidekix_chrome(p), Some(None), "{p}");
+        }
+        // Melded to another window (e.g. X): the question arrives wrapped in window context.
+        let melded = "I've stuck you to a window on my screen. Here is its live content. Answer my question using it; if my question isn't about these windows, just answer normally.\n\n--- Window 1 of 1: \"X\" (X)\n[No readable text; the attached picture shows this window.]\n\nMy question: Open Sidekix chrome";
+        assert_eq!(w(melded), chrome);
+        let shot = "This is a screenshot of the window I'm using right now.\nWindow title: X\nApp: X\n\nMy question about it: open a sidekix chrome window\nAnswer that, using what's on screen.";
+        assert_eq!(w(shot), chrome);
+        // "... to <url>" keeps the target.
+        assert_eq!(w("open sidekix chrome to x.com"), Some(FastOpen::SidekixChrome(Some("x.com".into()))));
+        // Plain "open Sidekix" still opens the Sidekix app.
+        assert_eq!(w("open Sidekix"), Some(FastOpen::App("Sidekix".into())));
+        // Unrelated requests are not Sidekix Chrome.
+        for p in ["open chrome", "open sidekix chrome and play drake", "what is sidekix chrome", "close sidekix chrome"] {
+            assert_eq!(match_sidekix_chrome(p), None, "{p}");
         }
     }
 }

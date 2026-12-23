@@ -6,6 +6,8 @@ import {
   PROVIDER_CHOICES,
   REQUEST_BASE,
   WINDOW_LABEL,
+  buddyChainGet,
+  buddyChainSet,
   buddyChatInfo,
   expectedProvider,
   requestBelongsHere,
@@ -98,6 +100,9 @@ import { playMp3, startMic, stopMic, stopSpeech } from "./voice";
 import { setCompanionMotion, setLatched, setLatchHooks, setOrbMode, settle } from "./companion";
 import {
   buildChainContext,
+  cdpLaunchChrome,
+  cdpRebind,
+  cdpWebLinkStatus,
   latchAttach,
   latchDetach,
   latchHold,
@@ -110,6 +115,7 @@ import {
   setMeldLook,
   STALE_MS,
   type ChainItem,
+  type WebLinkStatus,
 } from "./latch";
 import { LatchStrip } from "./LatchStrip";
 import { usePeekMorph } from "./peekMorph";
@@ -796,6 +802,7 @@ export default function App() {
     setLatched(next.length > 0);
     document.documentElement.classList.toggle("is-latched", next.length > 0);
     void latchWatch(next.map((item) => item.hwnd)).catch(() => undefined);
+    if (IS_BUDDY_CHAT) void buddyChainSet(next).catch(() => undefined);
   }
 
   function patchChain(hwnd: number, patch: Partial<ChainItem>) {
@@ -851,6 +858,7 @@ export default function App() {
   const latchSide = useRef<"left" | "right">("right");
   /** Tiny status pill on the companion itself ("Stuck", "Unstuck", ...): shows at once, fades out quickly. */
   const [orbNote, setOrbNote] = useState<{ text: string; side: "left" | "right" | null; key: number } | null>(null);
+  const [webLink, setWebLink] = useState<WebLinkStatus | null>(null);
   const orbNoteTimer = useRef(0);
   const orbNoteSeq = useRef(0);
   function showOrbNote(text: string, side?: "left" | "right" | null) {
@@ -878,6 +886,7 @@ export default function App() {
   async function unstick(opts?: { quiet?: boolean; fall?: boolean }) {
     unmeldLook();
     anchorRef.current = 0;
+    setWebLink(null);
     await latchDetach().catch(() => undefined);
     writeChain([]);
     if (!opts?.quiet) showOrbNote("Unstuck", null);
@@ -1622,12 +1631,37 @@ export default function App() {
       hover: () => void latchProbe(true).catch(() => undefined),
       drop: () => latchApi.current?.drop() ?? Promise.resolve(false),
     });
-    track(listen<number>("latch-lost", (event) => latchApi.current?.lost(event.payload)));
-    track(listen<number>("latch-gone", (event) => latchApi.current?.gone(event.payload)));
+    track(listen<number>("latch-lost", (event) => latchApi.current?.lost(event.payload), here));
+    track(listen<number>("latch-gone", (event) => latchApi.current?.gone(event.payload), here));
     // v0.9.3: a window dragged onto the melded window joins the stack; dragged out, it leaves.
-    track(listen<{ hwnd: number; title: string; process: string }>("latch-stack-add", (event) => latchApi.current?.stackAdd(event.payload)));
-    track(listen<number>("latch-stack-remove", (event) => latchApi.current?.stackRemove(event.payload)));
-    track(listen<{ hwnd: number; title: string }>("latch-title", (event) => latchApi.current?.title(event.payload.hwnd, event.payload.title)));
+    track(listen<{ hwnd: number; title: string; process: string }>("latch-stack-add", (event) => latchApi.current?.stackAdd(event.payload), here));
+    track(listen<number>("latch-stack-remove", (event) => latchApi.current?.stackRemove(event.payload), here));
+    track(listen<{ hwnd: number; title: string }>("latch-title", (event) => latchApi.current?.title(event.payload.hwnd, event.payload.title), here));
+    track(listen<WebLinkStatus>("meld-web-link", (event) => {
+      setWebLink(event.payload.linked ? event.payload : null);
+      if (event.payload.linked) showOrbNote("Web-linked");
+    }, here));
+    void cdpWebLinkStatus().then((st) => setWebLink(st.linked ? st : null)).catch(() => undefined);
+    if (IS_BUDDY_CHAT) {
+      void buddyChainGet<ChainItem>()
+        .then((saved) => {
+          if (Array.isArray(saved) && saved.length > 0 && chainRef.current.length === 0) {
+            chainRef.current = saved;
+            setChainState(saved);
+            setLatched(true);
+            document.documentElement.classList.add("is-latched");
+          }
+        })
+        .catch(() => undefined);
+      track(listen<ChainItem[]>("buddy-chain", (event) => {
+        if (Array.isArray(event.payload) && event.payload.length !== chainRef.current.length) {
+          chainRef.current = event.payload;
+          setChainState(event.payload);
+          setLatched(event.payload.length > 0);
+          document.documentElement.classList.toggle("is-latched", event.payload.length > 0);
+        }
+      }, here));
+    }
     track(listen<PageLayout>("orb-layout", (event) => applyPageLayout(event.payload)));
     track(listen<MediaInfo | null>("media", (event) => setMedia((m) => ({ info: event.payload, stamp: m.stamp + 1 }))));
     void getMedia()
@@ -2189,10 +2223,24 @@ export default function App() {
             {chain.length > 0 && (
               <LatchStrip
                 chain={chain}
+                webLink={webLink}
                 onRemove={(hwnd) => void removeFromChain(hwnd)}
                 onAdd={() => void addNextWindow()}
                 onRefresh={refreshChain}
                 onDetach={() => void unstick()}
+                onRebind={() => {
+                  void cdpRebind()
+                    .then((st) => {
+                      setWebLink(st.linked ? st : null);
+                      toast(st.linked ? "Web-linked to Chrome via CDP" : "No Sidekix Chrome DevTools port found — click Sidekix Chrome to launch one.");
+                    })
+                    .catch((err) => toast(errorText(err)));
+                }}
+                onLaunchChrome={() => {
+                  void cdpLaunchChrome(undefined, true)
+                    .then((info) => toast(info.message))
+                    .catch((err) => toast(errorText(err)));
+                }}
               />
             )}
             <ChatPanel

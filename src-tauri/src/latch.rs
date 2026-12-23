@@ -322,6 +322,11 @@ pub fn forget_owner(app: &AppHandle, owner: &str) {
     if let Ok(mut map) = OWNERS.lock() {
         map.remove(owner);
     }
+    let app_cdp = app.clone();
+    let owner_cdp = owner.to_string();
+    tauri::async_runtime::spawn(async move {
+        crate::cdp::unbind_owner(Some(&app_cdp), &owner_cdp).await;
+    });
 }
 
 /// Where the head is drawn inside the companion window, CSS px.
@@ -382,20 +387,29 @@ pub fn is_latched() -> bool {
 
 /// Windows in the active melded work area: anchor first (index 0), followed by stacked windows
 /// behind it (indices 1..), filtered to windows that still exist. Empty when not melded.
-pub fn meld_work_area() -> Vec<isize> {
-    let anchor = STATE.lock().map(|st| st.anchor).unwrap_or(0);
-    if anchor == 0 || !winctx::exists(anchor) {
-        return Vec::new();
-    }
-    let mut out = vec![anchor];
-    if let Ok(stack) = STACK.lock() {
-        for &h in stack.iter() {
+pub fn anchor_for(owner: &str) -> isize {
+    with_owner(owner, || STATE.lock().map(|st| st.anchor).unwrap_or(0))
+}
+
+pub fn meld_work_area_for(owner: &str) -> Vec<isize> {
+    with_owner(owner, || {
+        let (anchor, stack) = with_slot(|slot| (slot.latch.anchor, slot.stack.clone()))
+            .unwrap_or((0, Vec::new()));
+        if anchor == 0 || !winctx::exists(anchor) {
+            return Vec::new();
+        }
+        let mut out = vec![anchor];
+        for h in stack {
             if h != anchor && winctx::exists(h) && !out.contains(&h) {
                 out.push(h);
             }
         }
-    }
-    out
+        out
+    })
+}
+
+pub fn meld_work_area() -> Vec<isize> {
+    meld_work_area_for(&cur())
 }
 
 fn ensure_meld(app: &AppHandle) -> Result<(), String> {
@@ -414,6 +428,7 @@ fn ensure_meld(app: &AppHandle) -> Result<(), String> {
         .focusable(false)
         .visible(false)
         .inner_size(16.0, 16.0)
+        .background_color(tauri::window::Color(0, 0, 0, 0))
         .build()
         .map_err(|err| format!("Could not open the meld overlay: {err}"))?;
     let _ = window.set_ignore_cursor_events(true);
@@ -592,13 +607,16 @@ fn follow_overlay(_app: &AppHandle, _anchor: isize) {}
 
 fn hide_overlay_later(app: &AppHandle) {
     let seq = MELD_SEQ.load(Ordering::SeqCst);
+    let owner = cur();
     let app = app.clone();
     thread::spawn(move || {
         thread::sleep(Duration::from_millis(800));
-        let anchor = STATE.lock().map(|st| st.anchor).unwrap_or(0);
-        if anchor == 0 && MELD_SEQ.load(Ordering::SeqCst) == seq {
-            overlay_visible(&app, false);
-        }
+        with_owner(&owner, || {
+            let anchor = STATE.lock().map(|st| st.anchor).unwrap_or(0);
+            if anchor == 0 && MELD_SEQ.load(Ordering::SeqCst) == seq {
+                overlay_visible(&app, false);
+            }
+        });
     });
 }
 
@@ -768,34 +786,23 @@ pub async fn latch_attach(
     if !winctx::alive(hwnd) {
         return Err("That window is gone.".into());
     }
-    {
-        let mut st = STATE.lock().map_err(|_| "Meld state is unavailable.".to_string())?;
-        if st.anchor != hwnd {
-            if let Ok(mut stack) = STACK.lock() {
-                stack.clear();
-            }
-        }
-        st.anchor = hwnd;
-        st.side = side;
-        st.frac = frac.clamp(0.06, 0.94);
-        st.hold = false;
-        if !st.watch.iter().any(|(h, _)| *h == hwnd) {
-            st.watch.push((hwnd, winctx::title(hwnd)));
-        }
-        if st.preview.take().is_some() {
-            overlay::outline_hide();
-        }
-    }
     let frac = frac.clamp(0.06, 0.94);
-    if let Ok(mut guard) = MELD.lock() {
-        let palette = palette.or_else(|| guard.as_ref().map(|state| state.palette.clone())).unwrap_or(serde_json::Value::Null);
-        *guard = Some(MeldState { side, frac, phase: "in", delay: 0, palette, seq: 0, hover: false, gulp: GULPS.load(Ordering::SeqCst) });
+    let win_title = winctx::title(hwnd);
+    let had_preview = attach_slot_state(&owner, hwnd, side, frac, win_title, palette)
+        .ok_or_else(|| "Meld state is unavailable.".to_string())?;
+    if had_preview {
+        overlay::outline_hide();
     }
     ensure_meld(&app)?;
     ensure_thread(&app);
     place(&app);
     follow_overlay(&app, hwnd);
     set_meld_phase(&app, "in", 320);
+    let app_cdp = app.clone();
+    let owner_cdp = owner.clone();
+    tauri::async_runtime::spawn(async move {
+        crate::cdp::try_bind_on_meld(Some(&app_cdp), &owner_cdp, hwnd).await;
+    });
     let (x, y) = head_point();
     Ok(HeadPoint { x, y })
 }
@@ -803,20 +810,17 @@ pub async fn latch_attach(
 /// Let go of every window.
 #[tauri::command]
 pub fn latch_detach(app: AppHandle, window: WebviewWindow) {
-    set_cur(&owner_of_window(window.label()));
+    let owner = owner_of_window(window.label());
+    set_cur(&owner);
     set_meld_phase(&app, "out", 0);
     hide_overlay_later(&app);
-    if let Ok(mut st) = STATE.lock() {
-        st.anchor = 0;
-        st.hold = false;
-        st.watch.clear();
-        if let Ok(mut stack) = STACK.lock() {
-            stack.clear();
-        }
-        if st.preview.take().is_some() {
-            overlay::outline_hide();
-        }
+    if detach_slot_state(&owner) {
+        overlay::outline_hide();
     }
+    let app_cdp = app.clone();
+    tauri::async_runtime::spawn(async move {
+        crate::cdp::unbind_owner(Some(&app_cdp), &owner).await;
+    });
 }
 
 /// While the user drags the companion, stop following.
@@ -831,23 +835,85 @@ pub fn latch_hold(app: AppHandle, window: WebviewWindow, hold: bool) {
 }
 
 /// The windows in the chain, so closes and title changes get reported.
+fn attach_slot_state(
+    owner: &str,
+    hwnd: isize,
+    side: Side,
+    frac: f64,
+    win_title: String,
+    palette: Option<serde_json::Value>,
+) -> Option<bool> {
+    with_owner(owner, || {
+        with_slot(|slot| {
+            if slot.latch.anchor != hwnd {
+                slot.stack.clear();
+            }
+            slot.latch.anchor = hwnd;
+            slot.latch.side = side;
+            slot.latch.frac = frac;
+            slot.latch.hold = false;
+            if !slot.latch.watch.iter().any(|(h, _)| *h == hwnd) {
+                slot.latch.watch.push((hwnd, win_title));
+            }
+            let had_preview = slot.latch.preview.take().is_some();
+            let palette = palette
+                .or_else(|| slot.meld.as_ref().map(|state| state.palette.clone()))
+                .unwrap_or(serde_json::Value::Null);
+            slot.meld = Some(MeldState {
+                side,
+                frac,
+                phase: "in",
+                delay: 0,
+                palette,
+                seq: 0,
+                hover: false,
+                gulp: GULPS.load(Ordering::SeqCst),
+            });
+            had_preview
+        })
+    })
+}
+
+fn detach_slot_state(owner: &str) -> bool {
+    with_owner(owner, || {
+        with_slot(|slot| {
+            slot.latch.anchor = 0;
+            slot.latch.hold = false;
+            slot.latch.watch.clear();
+            slot.stack.clear();
+            slot.latch.preview.take().is_some()
+        })
+        .unwrap_or(false)
+    })
+}
+
+fn watch_slot_state(owner: &str, entries: Vec<(isize, String)>) {
+    with_owner(owner, || {
+        with_slot(|slot| {
+            let keep: Vec<isize> = entries.iter().map(|(h, _)| *h).collect();
+            slot.latch.watch = entries;
+            slot.stack.retain(|h| keep.contains(h));
+        });
+    });
+}
+
 #[tauri::command]
 pub fn latch_watch(app: AppHandle, window: WebviewWindow, hwnds: Vec<isize>) {
-    set_cur(&owner_of_window(window.label()));
-    if let Ok(mut st) = STATE.lock() {
-        let old = std::mem::take(&mut st.watch);
-        st.watch = hwnds
-            .into_iter()
-            .map(|h| {
-                let title = old.iter().find(|(o, _)| *o == h).map(|(_, t)| t.clone()).unwrap_or_else(|| winctx::title(h));
-                (h, title)
-            })
-            .collect();
-        let keep: Vec<isize> = st.watch.iter().map(|(h, _)| *h).collect();
-        if let Ok(mut stack) = STACK.lock() {
-            stack.retain(|h| keep.contains(h));
-        }
-    }
+    let owner = owner_of_window(window.label());
+    set_cur(&owner);
+    let existing: Vec<(isize, String)> = with_slot(|slot| slot.latch.watch.clone()).unwrap_or_default();
+    let entries: Vec<(isize, String)> = hwnds
+        .into_iter()
+        .map(|h| {
+            let title = existing
+                .iter()
+                .find(|(o, _)| *o == h)
+                .map(|(_, t)| t.clone())
+                .unwrap_or_else(|| winctx::title(h));
+            (h, title)
+        })
+        .collect();
+    watch_slot_state(&owner, entries);
     ensure_thread(&app);
 }
 
@@ -1692,5 +1758,38 @@ mod owner_tests {
             STATE.lock().unwrap().anchor = 0;
             STACK.lock().unwrap().clear();
         });
+    }
+
+    #[test]
+    fn attach_watch_detach_do_not_deadlock_on_owners_mutex() {
+        let owner = "test-lock-owner";
+        let had_prev = attach_slot_state(owner, 501, Side::Right, 0.5, "YT Music".into(), None);
+        assert_eq!(had_prev, Some(false));
+        assert_eq!(anchor_for(owner), 501);
+
+        // Attach to a different window (the exact path that previously self-deadlocked on STATE + STACK).
+        with_owner(owner, || STACK.lock().unwrap().push(502));
+        let had_prev2 = attach_slot_state(owner, 503, Side::Left, 0.4, "Chrome".into(), None);
+        assert_eq!(had_prev2, Some(false));
+        assert_eq!(anchor_for(owner), 503);
+        with_owner(owner, || assert!(STACK.lock().unwrap().is_empty()));
+
+        // Watch update with stack retain (previously self-deadlocked on STATE + STACK).
+        with_owner(owner, || {
+            let mut st = STACK.lock().unwrap();
+            st.push(504);
+            st.push(505);
+        });
+        watch_slot_state(owner, vec![(503, "Chrome".into()), (504, "Tab 2".into())]);
+        with_owner(owner, || assert_eq!(STACK.lock().unwrap().clone(), vec![504]));
+
+        // Detach (previously self-deadlocked on STATE + STACK).
+        assert!(!detach_slot_state(owner));
+        assert_eq!(anchor_for(owner), 0);
+        with_owner(owner, || assert!(STACK.lock().unwrap().is_empty()));
+
+        if let Ok(mut map) = OWNERS.lock() {
+            map.remove(owner);
+        }
     }
 }

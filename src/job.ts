@@ -9,6 +9,7 @@ export interface JobStep {
   status: StepStatus;
   startedAt: number;
   endedAt?: number;
+  toolCount?: number;
 }
 
 export interface Job {
@@ -29,13 +30,13 @@ export function newJob(): Job {
 }
 
 /** Close the active step (done) and start a new one. Same id twice just relabels it. */
-export function pushStep(job: Job, id: string, label: string, now = Date.now()): Job {
+export function pushStep(job: Job, id: string, label: string, now = Date.now(), toolCount?: number): Job {
   const active = job.steps.find((step) => step.status === "active");
   if (active?.id === id) return relabel(job, id, label);
   const steps = job.steps.map((step) =>
     step.status === "active" ? { ...step, status: "done" as const, endedAt: now } : step,
   );
-  return { ...job, steps: [...steps, { id, label, status: "active", startedAt: now }] };
+  return { ...job, steps: [...steps, { id, label, status: "active", startedAt: now, toolCount }] };
 }
 
 export function relabel(job: Job, id: string, label: string): Job {

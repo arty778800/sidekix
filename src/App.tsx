@@ -28,6 +28,8 @@ import {
   getMedia,
   getSettings,
   loadTabs,
+  instantActionsTryRun,
+  type ChatInstantHit,
   mediaControl,
   notifyUser,
   orbReady,
@@ -56,6 +58,7 @@ import { characterById, CHARACTERS, DEFAULT_CHARACTER } from "./characters/regis
 import { fluffyWriting } from "./characters/FluffyFigure";
 import { setVisiFigure } from "./characters/VisiFigure";
 import { setGrokBotColor, setGrokBotMod } from "./characters/GrokBot3DFigure";
+import { setCatMuted, setCatShowRig, setCatSounds } from "./components/orb/CatCompanion";
 import { invoke } from "@tauri-apps/api/core";
 import { finishJob, newJob, pushStep, relabel, type Job } from "./job";
 import { toast } from "@/components/liquid-glass/glass-toast";
@@ -322,8 +325,8 @@ export default function App() {
     return fresh;
   }
 
-  function step(id: string, label: string) {
-    setJob(pushStep(ensureJob(), id, label));
+  function step(id: string, label: string, toolCount?: number) {
+    setJob(pushStep(ensureJob(), id, label, Date.now(), toolCount));
   }
 
   function endJob(ok: boolean, stopped = false) {
@@ -1032,7 +1035,29 @@ export default function App() {
     setNotice("");
     // v0.8.20: a short spoken or typed command ("snip", "pause", "summarize the highlighted") runs
     // its action through the registry. An action that says no (false) falls through to Grok.
-    const hit = picture || extra || chainRef.current.length || docsRef.current.length ? null : matchAction(content);
+    // Instant Actions (SQLite) run before the built-in phrase registry, so "open google" counts as
+  // an Instant Action hit and "open a new tab" opens a Chrome tab instead of a Sidekix chat tab.
+  // "open sidekix chrome" stays routed to the backend CDP launcher.
+  if (!picture && !extra && !chainRef.current.length && !docsRef.current.length && !/sidekix\s+chrome/i.test(content)) {
+    try {
+      const run = await instantActionsTryRun(content);
+      if (run.executed) {
+        const hitInfo: ChatInstantHit = {
+          actionId: run.actionId,
+          title: run.actionTitle,
+          elapsedMs: run.elapsedMs,
+          estMsSaved: run.estMsSaved,
+          stepCount: run.stepCount,
+        };
+        await sayLocally(content, run.reply || "Done.", hitInfo);
+        opts?.onSubmitted?.();
+        return;
+      }
+    } catch {
+      // Instant Actions unavailable: fall through to the built-in phrases / Grok.
+    }
+  }
+  const hit = picture || extra || chainRef.current.length || docsRef.current.length ? null : matchAction(content);
     if (hit && (await runAction(hit.id, hit.arg, content))) {
       setDraft("");
       // Auto-collapse after send: a spoken/typed command that ran on the PC counts as sent.
@@ -1133,12 +1158,21 @@ export default function App() {
         }
       }, {
         context: contextRefs(tid),
-        onStep: (label) => {
+        onStep: (label, count) => {
           if (dead) return;
           toolSteps += 1;
           writing = false;
           fluffyWriting(false);
-          step(`tool-${toolSteps}`, label);
+          step(`tool-${toolSteps}`, label, count);
+        },
+        onInstant: (hit) => {
+          if (dead) return;
+          const copy = [...tabMessages(tid)];
+          const last = copy[copy.length - 1];
+          if (last?.role === "assistant") {
+            copy[copy.length - 1] = { ...last, instant: hit };
+            writeTab(tid, copy);
+          }
         },
         onProgress: (progress) => {
           // v0.9.6: a new Grok round (after window_look or any tool) shows an explicit
@@ -1399,12 +1433,12 @@ export default function App() {
   }
 
   /** A one-line answer from Sidekix itself, no Grok call. */
-  async function sayLocally(said: string, reply: string) {
+  async function sayLocally(said: string, reply: string, instant?: ChatInstantHit) {
     if (modeRef.current !== "chat") await show("chat");
     messagesRef.current = [
       ...messagesRef.current,
       { role: "user", content: said, pending: false },
-      { role: "assistant", content: reply, pending: false },
+      { role: "assistant", content: reply, pending: false, instant },
     ];
     setMessages(messagesRef.current);
     setDraft("");
@@ -1604,6 +1638,9 @@ export default function App() {
     const unlisten = listen<Settings>("settings-changed", (event) => {
       const next = event.payload.muted === true;
       setMuted(next);
+      setCatMuted(next);
+      setCatSounds(event.payload.catSounds);
+      setCatShowRig(event.payload.catShowRig);
       mutedRef.current = next;
       if (next) {
         stopSpeech();
@@ -1636,6 +1673,7 @@ export default function App() {
         setProviderFallbackReason(undefined);
         setSkin(settings.skin || DEFAULT_CHARACTER);
         setVisiFigure(settings.visiFigure); setGrokBotMod(settings.grokbotMod); setGrokBotColor(settings.grokbotColor);
+        setCatMuted(settings.muted); setCatSounds(settings.catSounds); setCatShowRig(settings.catShowRig);
         applyCompanionScale(settings.companionScale);
         if (!IS_BUDDY_CHAT && !settings.wizardDone && !settings.apiKey && !settings.localEnabled && !(settings.subscriptionCliEnabled && settings.providerMode === "subscription_cli")) {
           setWizard(true);
@@ -2452,6 +2490,7 @@ export default function App() {
                 setGlassShape(settings.glassShape === "egg" ? "egg" : "drops");
                 setSkin(settings.skin || DEFAULT_CHARACTER);
                 setVisiFigure(settings.visiFigure); setGrokBotMod(settings.grokbotMod); setGrokBotColor(settings.grokbotColor);
+                setCatMuted(settings.muted); setCatSounds(settings.catSounds); setCatShowRig(settings.catShowRig);
                 applyCompanionScale(settings.companionScale);
               }}
               onCleared={resetTabs}

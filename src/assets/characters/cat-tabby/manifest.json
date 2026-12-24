@@ -1,0 +1,19 @@
+{
+  "id": "cat-tabby",
+  "name": "Ginger Cat",
+  "type": "cat",
+  "description": "A warm marmalade ginger tabby procedural 2D cat with emerald eyes, cream paws, spring-rigged ears and tail, yarn play, purr hearts, and synthesized meow/purr.",
+  "credits": "Original procedural Sidekix companion.",
+  "catVariant": "tabby",
+  "catSize": 174,
+  "footY": 0.87,
+  "states": {
+    "startup": {},
+    "idle": {},
+    "listening": {},
+    "thinking": {},
+    "talking": {},
+    "walking": {},
+    "sitting": {}
+  }
+}

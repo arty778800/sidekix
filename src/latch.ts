@@ -73,6 +73,8 @@ const MELD_PALETTES: Record<string, MeldPalette> = {
   "wink-beats": { body: "#5d3fb3", hi: "#bda4ff", glow: "rgba(164, 132, 255, 0.55)" },
   "wink-crown": { body: "#274fa8", hi: "#f3d46b", glow: "rgba(110, 150, 255, 0.55)" },
   "wink-cat": { body: "#c04f84", hi: "#ffc2dc", glow: "rgba(255, 140, 190, 0.55)" },
+  "cat-obsidian": { body: "#141418", hi: "#e9b53a", glow: "rgba(233, 181, 58, 0.5)" },
+  "cat-tabby": { body: "#ea7c30", hi: "#fff2df", glow: "rgba(249, 115, 22, 0.55)" },
 };
 
 export function meldPalette(skin: string): MeldPalette {

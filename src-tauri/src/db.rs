@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 1;
+pub const CURRENT_SCHEMA_VERSION: i64 = 2;
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -214,6 +214,15 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
             .map_err(|e| format!("Could not commit migration v1: {e}"))?;
     }
 
+    if current < 2 {
+        crate::instant_actions::ensure_tables(conn)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (?1, ?2)",
+            params![2i64, now_ms()],
+        )
+        .map_err(|e| format!("Could not record schema_version v2: {e}"))?;
+    }
+
     Ok(())
 }
 
@@ -324,6 +333,7 @@ pub fn init(app: &AppHandle) {
                 conn: Mutex::new(conn),
                 boot,
             });
+            crate::instant_actions::seed_defaults_if_needed();
         }
         Err(err) => {
             eprintln!("sidekix db: init failed: {err}");
@@ -534,6 +544,19 @@ fn status_from_conn(conn: &Connection, path: &Path, boot: &BootStats) -> Result<
         migrated_messages: boot.migrated_messages,
         recovered_interrupted: boot.recovered_interrupted,
     })
+}
+
+
+/// Run a closure with a locked reference to the shared `sidekix.db` SQLite connection.
+pub fn with_conn<T, F: FnOnce(&Connection) -> Result<T, String>>(f: F) -> Result<T, String> {
+    let handle = DB
+        .get()
+        .ok_or_else(|| "Database is not initialized.".to_string())?;
+    let conn = handle
+        .conn
+        .lock()
+        .map_err(|_| "Database lock poisoned.".to_string())?;
+    f(&conn)
 }
 
 #[tauri::command]

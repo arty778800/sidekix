@@ -6,7 +6,7 @@ import { HugeiconsIcon } from "@hugeicons/react";
 import { FileExportIcon } from "@hugeicons/core-free-icons";
 import { GlassPopoverClose } from "@/components/liquid-glass/glass-popover";
 import { toast } from "@/components/liquid-glass/glass-toast";
-import type { ChatMessage, LivePreviewPayload, SourceLink } from "./api";
+import type { ChatInstantHit, ChatMessage, LivePreviewPayload, SourceLink } from "./api";
 import { LivePreviewCard } from "./components/LivePreviewCard";
 import { TaskChecklist, formatThinkingElapsed } from "./TaskChecklist";
 import {
@@ -62,6 +62,7 @@ export interface UiMessage extends ChatMessage {
   shotTitle?: string;
   /** v0.8.21: the context-tray card this turn's picture belongs to (removing the card drops the picture). */
   ctxId?: string;
+  instant?: ChatInstantHit;
 }
 
 interface ChatPanelProps {
@@ -334,6 +335,11 @@ export function ChatPanel({
                 />
               );
             })()}
+            {message.role === "assistant" && message.instant && (
+              <div className="instant-chat-chip" title="Ran locally with zero LLM tokens">
+                ⚡ Instant{(message.instant.stepCount ?? 1) > 1 ? " (" + message.instant.stepCount + " steps)" : ""}{message.instant.title ? " · " + message.instant.title : ""} · {message.instant.elapsedMs} ms · Saved ~{(message.instant.estMsSaved / 1000).toFixed(1)}s
+              </div>
+            )}
             {!message.pending && message.content.trim() && (
               <div className="reply-actions msg-actions-hover">
                 <CopyButton text={message.content} label="Copy message" />

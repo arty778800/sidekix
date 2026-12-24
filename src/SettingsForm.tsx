@@ -32,6 +32,8 @@ import {
   setGrokBotMod,
   type GrokBotMod,
 } from "./characters/GrokBot3DFigure";
+import { catPlay, setCatShowRig, setCatSounds, type CatAction } from "./components/orb/CatCompanion";
+import { playCatMeow } from "./lib/catSynth";
 import {
   clearHistory,
   cliAuthStatus,
@@ -50,12 +52,13 @@ import {
 import { ActionsEditor } from "./ActionsEditor";
 import { LocalModelSettings, MeldSetting } from "./LocalModelSettings";
 import { PermissionsTab } from "./PermissionsTab";
+import { InstantActionsSettings } from "./components/InstantActionsSettings";
 import { ConnectorsTab } from "./ConnectorsTab";
 import type { Ability } from "./abilities";
 
 const CONSOLE_URL = "https://console.x.ai/";
 
-type SectionId = "account" | "voice" | "companion" | "about" | "shortcuts" | "permissions" | "connectors" | "advanced";
+type SectionId = "account" | "voice" | "companion" | "about" | "shortcuts" | "instant" | "permissions" | "connectors" | "advanced";
 
 const SECTIONS: { id: SectionId; title: string; hint: string }[] = [
   { id: "account", title: "Account", hint: "Your xAI API key and the Grok model Sidekix talks to." },
@@ -63,6 +66,7 @@ const SECTIONS: { id: SectionId; title: string; hint: string }[] = [
   { id: "companion", title: "Companion", hint: "Pick who sits on your desktop and how big they are." },
   { id: "about", title: "About me", hint: "What Grok should know about you." },
   { id: "shortcuts", title: "Actions & Shortcuts", hint: "Everything Sidekix can do, with its shortcut. Click a shortcut and press the new keys. Changes apply right away." },
+  { id: "instant", title: "Instant Actions", hint: "Zero-token shortcuts that run locally in milliseconds. Click a badge to switch between Instant, Ask first, or AI." },
   { id: "permissions", title: "Permissions", hint: "What Grok may read, write and replace on your PC, and which tools it gets." },
   { id: "connectors", title: "Connectors", hint: "MCP servers that give Grok more tools, and when Grok must ask before using them." },
   { id: "advanced", title: "Advanced", hint: "Occasional options." },
@@ -1013,6 +1017,55 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                   </div>
                 </fieldset>
               )}
+              {characterById(settings.skin || DEFAULT_CHARACTER).type === "cat" && (
+                <fieldset className="character-picker">
+                  <legend className="set-label">Cat companion</legend>
+                  <p className="set-hint">
+                    Interactive procedural rig: left/right click to swat paws, middle or double-click to pounce, gentle shake or pet to purr, hard shake to tumble, leave idle to curl up asleep.
+                  </p>
+                  <SettingSwitch
+                    id="set-cat-sounds"
+                    hint="Play gentle synthesized meow, chirp, and purr audio on interactions."
+                    checked={settings.catSounds !== false}
+                    onChange={(checked) => {
+                      setCatSounds(checked);
+                      patch({ catSounds: checked });
+                      void saveSettings({ ...settings, catSounds: checked }).then(onSaved).catch(() => undefined);
+                    }}
+                  >
+                    Cat sounds (meow / purr)
+                  </SettingSwitch>
+                  <SettingSwitch
+                    id="set-cat-rig"
+                    hint="Overlay the live procedural joints and connecting skeleton lines."
+                    checked={settings.catShowRig === true}
+                    onChange={(checked) => {
+                      setCatShowRig(checked);
+                      patch({ catShowRig: checked });
+                      void saveSettings({ ...settings, catShowRig: checked }).then(onSaved).catch(() => undefined);
+                    }}
+                  >
+                    Show bone rig
+                  </SettingSwitch>
+                  <div className="fluffy-play">
+                    <button
+                      type="button"
+                      onClick={() => {
+                        const v = (settings.skin || "").includes("tabby") ? "tabby" : "obsidian";
+                        playCatMeow(v);
+                        catPlay("meow");
+                      }}
+                    >
+                      Test meow
+                    </button>
+                    {(["purr", "swat", "pounce", "stretch", "dizzy", "sleep"] as CatAction[]).map((act) => (
+                      <button key={act} type="button" onClick={() => catPlay(act)}>
+                        {act[0].toUpperCase() + act.slice(1)}
+                      </button>
+                    ))}
+                  </div>
+                </fieldset>
+              )}
               {characterById(settings.skin || DEFAULT_CHARACTER).type === "fluffy" && (
                 <fieldset className="character-picker">
                   <legend className="set-label">Moods and gestures</legend>
@@ -1187,6 +1240,8 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
             <ActionsEditor abilities={abilities} settings={settings} onChange={(saved) => { setSettings(saved); onSaved(saved); }} />
           )}
 
+          {section === "instant" && <InstantActionsSettings />}
+
           {section === "permissions" && <PermissionsTab />}
 
           {section === "connectors" && <ConnectorsTab />}
@@ -1284,7 +1339,12 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
           )}
         </div>
 
-        {section !== "permissions" && section !== "shortcuts" && section !== "connectors" && (
+        {section === "instant" && (
+        <div className="settings-actions settings-footer">
+          <span className="instant-autosave-note">Changes save automatically</span>
+        </div>
+        )}
+        {section !== "permissions" && section !== "shortcuts" && section !== "connectors" && section !== "instant" && (
         <div className="settings-actions settings-footer">
           <button type="submit">Save</button>
           {status && (

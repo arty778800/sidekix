@@ -177,8 +177,9 @@ function isLightHex(hex: string): boolean {
   return lum > 0.72;
 }
 
-function skinShapeKind(skin: string): "cube" | "fluffy" | "pill" | "blob" {
+function skinShapeKind(skin: string): "cube" | "fluffy" | "pill" | "cat" | "blob" {
   const s = skin.toLowerCase();
+  if (s.startsWith("cat-")) return "cat";
   if (s.startsWith("inok")) return "cube";
   if (s.includes("fluffy")) return "fluffy";
   if (s.startsWith("grok")) return "pill";
@@ -232,7 +233,12 @@ function IslandBuddyAvatar({
   blinking = false,
 }: IslandBuddyAvatarProps) {
   const shape = skinShapeKind(skin);
-  const eyeFill = isLightHex(color) ? "#14161c" : "#ffffff";
+  const isCat = shape === "cat";
+  const isTabbyCat = isCat && skin.toLowerCase().includes("tabby");
+  const catFur = isTabbyCat ? "#ea7c30" : "#141418";
+  const catInnerEar = isTabbyCat ? "#f7b29c" : "#7a4d62";
+  const catEyeColor = isTabbyCat ? "#34d399" : "#e9b53a";
+  const eyeFill = isCat ? catEyeColor : isLightHex(color) ? "#14161c" : "#ffffff";
   const px = size === "sm" ? 20 : 30;
   const isIdle = phase === "idle";
   const isDone = phase === "done";
@@ -281,6 +287,23 @@ function IslandBuddyAvatar({
             <circle cx="8" cy="18" r="4.6" fill={color} />
             <circle cx="24" cy="18" r="4.6" fill={color} />
             <circle cx="16" cy="16" r="11" fill={`url(#gloss-${size}-${skin})`} />
+          </>
+        ) : shape === "cat" ? (
+          <>
+            {/* Crisp mini cat head with pointy ears and subtle sticker-white rim */}
+            <path
+              d="M6.2 14.5 L5.4 5.2 Q5.4 3.7 7.1 4.4 L12.8 8.3 Q16 7.5 19.2 8.3 L24.9 4.4 Q26.6 3.7 26.6 5.2 L25.8 14.5 A11.4 10.2 0 1 1 6.2 14.5 Z"
+              fill={catFur}
+              stroke="#f8f8f5"
+              strokeWidth="1.35"
+              strokeLinejoin="round"
+            />
+            <polygon points="7.5,11.6 7.2,6.4 11.4,9.1" fill={catInnerEar} opacity="0.9" />
+            <polygon points="24.5,11.6 24.8,6.4 20.6,9.1" fill={catInnerEar} opacity="0.9" />
+            {isTabbyCat && (
+              <ellipse cx="16" cy="22.8" rx="4.4" ry="2.8" fill="#fff2df" opacity="0.92" />
+            )}
+            <path d="M14.9 19.7 L17.1 19.7 L16 21.1 Z" fill={isTabbyCat ? "#f07b8c" : "#e091a7"} />
           </>
         ) : shape === "pill" ? (
           <>

@@ -19,6 +19,7 @@ import { useWander } from "./characters/useWander";
 import { characterById, CHARACTERS, DEFAULT_CHARACTER, type StateName } from "./characters/registry";
 import { setVisiFigure } from "./characters/VisiFigure";
 import { setGrokBotColor, setGrokBotMod } from "./characters/GrokBot3DFigure";
+import { setCatMuted, setCatShowRig, setCatSounds } from "./components/orb/CatCompanion";
 import type { Mood } from "./OrbStage";
 import {
   latchAttach,
@@ -144,6 +145,9 @@ export function BuddyStage() {
           setVisiFigure(settings.visiFigure);
           setGrokBotMod(settings.grokbotMod);
           setGrokBotColor(settings.grokbotColor);
+          setCatMuted(settings.muted);
+          setCatSounds(settings.catSounds);
+          setCatShowRig(settings.catShowRig);
         })
         .catch(() => undefined);
     void loadSettings();

@@ -258,6 +258,15 @@ pub struct Settings {
     /// Dynamic Island idle behavior: "notch" (hug notch with calm mini-eyes) or "hidden".
     #[serde(default = "default_dynamic_island_idle_mode")]
     pub dynamic_island_idle_mode: String,
+    /// Synthesized meow/purr audio for Cat Sidekix companions (default true).
+    #[serde(default = "yes")]
+    pub cat_sounds: bool,
+    /// Show procedural bone-rig debug overlay on Cat Sidekix companions (default false).
+    #[serde(default)]
+    pub cat_show_rig: bool,
+    /// Chrome profile directory for Instant Actions ("Default", "Profile 1", ...). Empty = auto.
+    #[serde(default)]
+    pub chrome_profile_dir: String,
 }
 
 pub const MAX_BACKUP_MODEL_SLOTS: usize = 8;
@@ -363,6 +372,9 @@ impl Default for Settings {
             backup_auto_return_primary: true,
             dynamic_island_enabled: default_dynamic_island_enabled(),
             dynamic_island_idle_mode: default_dynamic_island_idle_mode(),
+            cat_sounds: true,
+            cat_show_rig: false,
+            chrome_profile_dir: String::new(),
         }
     }
 }

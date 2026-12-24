@@ -338,6 +338,51 @@ pub async fn ask_grok(
         .clone()
         .unwrap_or_else(|| crate::buddies::chat_for_request(request_id));
     crate::island::buddy_set_active(&app, &island_buddy_id, "thinking", "Thinking…");
+    // SQLite-backed Instant Actions layer: zero-token deterministic shortcuts (~10-30ms).
+    // Respects permission tiers (instant runs locally; ask_first / ai / errors fall through).
+    let instant_no_attachments = context.as_ref().map(|c| c.is_empty()).unwrap_or(true)
+        && history.last().map(|m| m.image.is_none()).unwrap_or(false);
+    if !research && instant_no_attachments {
+        if let Some(last) = history.last().filter(|m| m.role == "user") {
+            // Keep explicit "open sidekix chrome" routed to CDP launch first.
+            if crate::fast_open::match_sidekix_chrome(&last.text).is_none() {
+                let speed = crate::fast_scroll::speed_from_about_me(&settings.about_me);
+                let run = crate::instant_actions::try_run_internal(
+                    &app,
+                    &last.text,
+                    &island_buddy_id,
+                    speed,
+                )
+                .await;
+                if run.executed {
+                    let reply = run.reply.unwrap_or_else(|| "Done.".to_string());
+                    emit_provider_mode(&app, request_id, &route, None);
+                    let _ = app.emit(
+                        "chat-instant",
+                        serde_json::json!({
+                            "id": request_id,
+                            "actionId": run.action_id,
+                            "title": run.action_title,
+                            "elapsedMs": run.elapsed_ms,
+                            "estMsSaved": run.est_ms_saved,
+                            "stepCount": run.step_count,
+                        }),
+                    );
+                    let _ = app.emit(
+                        "chat-delta",
+                        ChatDelta {
+                            id: request_id,
+                            text: crate::redact::redact_str(&reply),
+                        },
+                    );
+                    if let Ok(mut map) = EMIT_CONTEXT.lock() {
+                        map.remove(&request_id);
+                    }
+                    return Ok(());
+                }
+            }
+        }
+    }
     // SuperGrok CLI speed-up: simple one-shot "open a website / app" requests are done
     // natively right away instead of waiting on the CLI agent's reasoning and tool search.
     if subscription_cli && !research {

@@ -23,6 +23,7 @@ mod engage;
 mod fast_open;
 mod fast_play;
 mod fast_scroll;
+mod instant_actions;
 mod files;
 mod fullscreen;
 mod help;
@@ -311,6 +312,20 @@ pub fn run() {
             history::clear_history,
             db::db_status,
             db::search_messages,
+            instant_actions::instant_actions_list,
+            instant_actions::instant_actions_upsert,
+            instant_actions::instant_actions_delete,
+            instant_actions::instant_actions_set_enabled,
+            instant_actions::instant_actions_set_tier,
+            instant_actions::instant_actions_stats,
+            instant_actions::instant_actions_discover_apps,
+            instant_actions::instant_actions_recipes,
+            instant_actions::instant_actions_install_recipe,
+            instant_actions::instant_actions_promote_tool,
+            instant_actions::instant_actions_try_run,
+            instant_actions::instant_actions_test,
+            instant_actions::instant_actions_record_tool_use,
+            instant_actions::instant_actions_tool_counts,
             island::island_get_state,
             island::island_update_attention,
             island::island_set_expanded,

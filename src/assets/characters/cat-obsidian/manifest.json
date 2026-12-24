@@ -1,0 +1,19 @@
+{
+  "id": "cat-obsidian",
+  "name": "Obsidian Cat",
+  "type": "cat",
+  "description": "A sleek midnight-black procedural 2D cat with luminous amber eyes, spring-rigged paws and tail, yarn play, purr hearts, dizzy tumbles, and synthesized meow/purr.",
+  "credits": "Original procedural Sidekix companion.",
+  "catVariant": "obsidian",
+  "catSize": 174,
+  "footY": 0.87,
+  "states": {
+    "startup": {},
+    "idle": {},
+    "listening": {},
+    "thinking": {},
+    "talking": {},
+    "walking": {},
+    "sitting": {}
+  }
+}

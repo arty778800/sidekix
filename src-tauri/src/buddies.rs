@@ -265,6 +265,7 @@ fn clean_skin(skin: &str) -> String {
 /// (the hidden Grok Bot colour mods are left out, as in Settings > Companion > Desktop crew).
 const CREW_SKINS: &[&str] = &[
     "grok-bot", "tama", "visi", "tension", "inok-blue", "inok-coral", "inok-purple",
+    "cat-obsidian", "cat-tabby",
     "wink-beats", "wink-crown", "wink-cat",
 ];
 

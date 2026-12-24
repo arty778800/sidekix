@@ -97,6 +97,12 @@ export interface Settings {
   dynamicIslandEnabled?: boolean;
   /** Dynamic Island idle behavior: "notch" (hug notch with calm mini-eyes) or "hidden". */
   dynamicIslandIdleMode?: "notch" | "hidden";
+  /** Synthesized meow/purr audio for Cat Sidekix companions (default true). */
+  catSounds?: boolean;
+  /** Chrome profile directory Instant Actions launch into ("" = auto / last active). */
+  chromeProfileDir?: string;
+  /** Show procedural bone-rig debug overlay on Cat Sidekix companions (default false). */
+  catShowRig?: boolean;
 }
 
 export interface BackupModelSlot {
@@ -525,7 +531,8 @@ export async function askGrok(
   onSources?: (sources: SourceLink[]) => void,
   tools?: {
     context?: ContextRef[];
-    onStep?: (label: string) => void;
+    onStep?: (label: string, count?: number) => void;
+    onInstant?: (hit: ChatInstantHit) => void;
     onOutput?: (doc: ToolOutput) => void;
     onPreview?: (preview: LivePreviewPayload) => void;
     onProgress?: (progress: ChatProgress) => void;
@@ -552,8 +559,13 @@ export async function askGrok(
     }),
   );
   stops.push(
-    await listen<{ id: number; label: string }>("chat-step", (event) => {
-      if (event.payload.id === requestId) tools?.onStep?.(event.payload.label);
+    await listen<{ id: number; label: string; count?: number }>("chat-step", (event) => {
+      if (event.payload.id === requestId) tools?.onStep?.(event.payload.label, event.payload.count);
+    }),
+  );
+  stops.push(
+    await listen<ChatInstantHit & { id: number }>("chat-instant", (event) => {
+      if (event.payload.id === requestId) tools?.onInstant?.(event.payload);
     }),
   );
   stops.push(
@@ -869,3 +881,148 @@ export function islandLogClient(message: string): Promise<void> {
 export function islandMediaCommand(action: "prev" | "toggle" | "next"): Promise<void> {
   return invoke("island_media_command", { action });
 }
+
+
+// ---------------------------------------------------------------------------
+// Instant Actions (SQLite-backed deterministic fast paths)
+// ---------------------------------------------------------------------------
+
+export type InstantPermissionTier = "instant" | "ask_first" | "ai";
+export type InstantTargetType =
+  | "native_app"
+  | "web_app"
+  | "url"
+  | "applescript"
+  | "browser_js"
+  | "hotkey"
+  | "command";
+
+export interface InstantAction {
+  id: string;
+  title: string;
+  triggers: string[];
+  targetType: InstantTargetType;
+  targetValue: string;
+  appName?: string | null;
+  permissionTier: InstantPermissionTier;
+  enabled: boolean;
+  source: string;
+  hitCount: number;
+  lastUsedMs?: number | null;
+  estMsSaved: number;
+  createdAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface InstantActionInput {
+  id?: string;
+  title: string;
+  triggers: string[];
+  targetType: InstantTargetType;
+  targetValue: string;
+  appName?: string;
+  permissionTier?: InstantPermissionTier;
+  enabled?: boolean;
+  source?: string;
+}
+
+export interface InstantActionStats {
+  totalActions: number;
+  activeInstant: number;
+  askFirstCount: number;
+  aiCount: number;
+  totalHits: number;
+  totalMsSaved: number;
+  llmCallsSkipped: number;
+}
+
+export interface DiscoveredApp {
+  name: string;
+  path: string;
+  kind: "native_app" | "web_app";
+  alreadyAdded: boolean;
+}
+
+export interface InstantRecipe {
+  id: string;
+  pack: string;
+  packTitle: string;
+  title: string;
+  description: string;
+  triggers: string[];
+  targetType: InstantTargetType;
+  targetValue: string;
+  appName: string;
+  permissionTier: InstantPermissionTier;
+  installed: boolean;
+}
+
+export interface InstantRunResult {
+  matched: boolean;
+  executed: boolean;
+  needsApproval: boolean;
+  fallbackToLlm: boolean;
+  actionId?: string | null;
+  actionTitle?: string | null;
+  tier?: InstantPermissionTier | null;
+  reply?: string | null;
+  elapsedMs: number;
+  estMsSaved: number;
+  error?: string | null;
+  stepCount?: number;
+  actionIds?: string[];
+}
+
+export interface ChatInstantHit {
+  actionId?: string | null;
+  title?: string | null;
+  elapsedMs: number;
+  estMsSaved: number;
+  stepCount?: number;
+}
+
+export interface PromoteToolInput {
+  toolName: string;
+  args?: Record<string, unknown>;
+  label: string;
+  trigger?: string;
+  title?: string;
+  permissionTier?: InstantPermissionTier;
+}
+
+export interface ToolUseRecord {
+  signature: string;
+  toolName: string;
+  sampleLabel: string;
+  count: number;
+  lastUsedMs: number;
+}
+
+export const instantActionsList = () => invoke<InstantAction[]>("instant_actions_list");
+export const instantActionsUpsert = (input: InstantActionInput) =>
+  invoke<InstantAction>("instant_actions_upsert", { input });
+export const instantActionsDelete = (id: string) =>
+  invoke<boolean>("instant_actions_delete", { id });
+export const instantActionsSetEnabled = (id: string, enabled: boolean) =>
+  invoke<InstantAction>("instant_actions_set_enabled", { id, enabled });
+export const instantActionsSetTier = (id: string, tier: InstantPermissionTier) =>
+  invoke<InstantAction>("instant_actions_set_tier", { id, tier });
+export const instantActionsStats = () => invoke<InstantActionStats>("instant_actions_stats");
+export const instantActionsDiscoverApps = () =>
+  invoke<DiscoveredApp[]>("instant_actions_discover_apps");
+export const instantActionsRecipes = () => invoke<InstantRecipe[]>("instant_actions_recipes");
+export const instantActionsInstallRecipe = (recipeId: string) =>
+  invoke<InstantAction>("instant_actions_install_recipe", { recipeId });
+export const instantActionsPromoteTool = (input: PromoteToolInput) =>
+  invoke<InstantAction>("instant_actions_promote_tool", { input });
+export const instantActionsTryRun = (text: string, callerLabel?: string) =>
+  invoke<InstantRunResult>("instant_actions_try_run", { text, callerLabel });
+export const instantActionsRecordToolUse = (
+  toolName: string,
+  label: string,
+  args?: Record<string, unknown>,
+) => invoke<ToolUseRecord>("instant_actions_record_tool_use", { toolName, label, args });
+export const instantActionsTest = (id: string) =>
+  invoke<InstantRunResult>("instant_actions_test", { id });
+export const instantActionsToolCounts = () =>
+  invoke<ToolUseRecord[]>("instant_actions_tool_counts");

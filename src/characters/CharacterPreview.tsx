@@ -7,6 +7,7 @@
 import { useEffect, useRef, useState } from "react";
 import { createRoot } from "react-dom/client";
 import { Avatar, type AvatarShape } from "@winkfold/avatars";
+import { CatPreview } from "../components/orb/CatCompanion";
 import { Visi, createVisi, type FigureName } from "visi-react";
 import { createAvatar } from "@bible-strong/avatar-web";
 import { createFluffy } from "./fur/renderer";
@@ -282,6 +283,9 @@ export function CharacterPreview({
 
   const still = prebaked ?? rendered;
 
+  if (character.type === "cat") {
+    return <CatPreview character={character} size={size} />;
+  }
   if (character.type === "winkfold" && character.winkfold) {
     return (
       <span className="companion-preview" aria-hidden="true" style={{ width: size, height: size }}>

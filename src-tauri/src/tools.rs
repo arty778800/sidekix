@@ -889,7 +889,8 @@ impl Host for AppHost {
                 return;
             }
         }
-        let _ = self.app.emit("chat-step", json!({ "id": self.request_id, "label": label }));
+        let tool_count = crate::instant_actions::record_tool_step_best_effort(label);
+        let _ = self.app.emit("chat-step", json!({ "id": self.request_id, "label": label, "count": tool_count }));
     }
     fn activity(&self, entry: Activity) {
         if let Ok(dir) = self.app.path().app_config_dir() {

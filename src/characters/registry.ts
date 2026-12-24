@@ -4,7 +4,7 @@
 
 export const STATE_NAMES = ["startup", "idle", "listening", "thinking", "talking", "walking", "sitting"] as const;
 export type StateName = (typeof STATE_NAMES)[number];
-export type CharacterType = "builtin" | "sprite" | "lottie" | "still" | "avatar" | "fluffy" | "visi" | "tension" | "winkfold" | "inok";
+export type CharacterType = "builtin" | "sprite" | "lottie" | "still" | "avatar" | "fluffy" | "visi" | "tension" | "winkfold" | "inok" | "cat";
 export type Aura = "listening" | "thinking" | "talking" | "error" | "gold";
 /** Still images move with cheap transforms set on a low-rate timer (never rAF). */
 export type Motion = "none" | "bob" | "breathe" | "bounce" | "hop" | "talk";
@@ -83,6 +83,9 @@ export interface Manifest {
   /** Inok 3D gummy/frosted-glass bots: variant ("blue" | "coral" | "purple") and canvas square in CSS px. */
   inokVariant?: "blue" | "coral" | "purple";
   inokSize?: number;
+  /** Original procedural 2D spring-rigged cat companion: variant ("obsidian" | "tabby") and canvas square in CSS px. */
+  catVariant?: "obsidian" | "tabby";
+  catSize?: number;
   states: Partial<Record<StateName, StateEntry>>;
 }
 
@@ -98,16 +101,17 @@ export function validManifest(value: unknown): value is Manifest {
   const m = value as Partial<Manifest>;
   if (typeof m.id !== "string" || !/^[a-z0-9-]+$/.test(m.id)) return false;
   if (typeof m.name !== "string" || !m.name.trim()) return false;
-  if (m.type !== "builtin" && m.type !== "sprite" && m.type !== "lottie" && m.type !== "still" && m.type !== "avatar" && m.type !== "fluffy" && m.type !== "visi" && m.type !== "tension" && m.type !== "winkfold" && m.type !== "inok") return false;
+  if (m.type !== "builtin" && m.type !== "sprite" && m.type !== "lottie" && m.type !== "still" && m.type !== "avatar" && m.type !== "fluffy" && m.type !== "visi" && m.type !== "tension" && m.type !== "winkfold" && m.type !== "inok" && m.type !== "cat") return false;
   if (m.type === "winkfold" && (typeof m.winkfold !== "string" || !m.winkfold)) return false;
   if (m.type === "inok" && m.inokVariant !== "blue" && m.inokVariant !== "coral" && m.inokVariant !== "purple") return false;
+  if (m.type === "cat" && m.catVariant !== "obsidian" && m.catVariant !== "tabby") return false;
   if (m.type === "fluffy" && (typeof m.fluffy !== "string" || !m.fluffy)) return false;
   if (m.type === "avatar" && (typeof m.avatar !== "string" || !m.avatar.endsWith(".avatar.json"))) return false;
   if (!m.states || typeof m.states !== "object" || !m.states.idle) return false;
   for (const [name, entry] of Object.entries(m.states)) {
     if (!(STATE_NAMES as readonly string[]).includes(name) || !entry || typeof entry !== "object") return false;
     const type = entry.type ?? m.type;
-    if (type !== "builtin" && type !== "avatar" && type !== "fluffy" && type !== "visi" && type !== "tension" && type !== "winkfold" && type !== "inok" && typeof entry.file !== "string") return false;
+    if (type !== "builtin" && type !== "avatar" && type !== "fluffy" && type !== "visi" && type !== "tension" && type !== "winkfold" && type !== "inok" && type !== "cat" && typeof entry.file !== "string") return false;
     if (type === "sprite" && (!m.cell || !entry.frames || entry.frames < 1)) return false;
   }
   return true;
@@ -146,6 +150,8 @@ const PICKER_ORDER = [
   "inok-blue",
   "inok-coral",
   "inok-purple",
+  "cat-obsidian",
+  "cat-tabby",
   "wink-beats",
   "wink-crown",
   "wink-cat",

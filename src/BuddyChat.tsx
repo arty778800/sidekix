@@ -6,7 +6,7 @@ import { useEffect, useRef, useState } from "react";
 import { invoke } from "@tauri-apps/api/core";
 import { listen } from "@tauri-apps/api/event";
 import { getCurrentWindow } from "@tauri-apps/api/window";
-import { askGrok, cancelRequest, errorText, type ActiveProviderMode } from "./api";
+import { askGrok, cancelRequest, errorText, type ActiveProviderMode, type ChatInstantHit } from "./api";
 import { buddyChainGet } from "./buddyScope";
 import { buildChainContext, type ChainItem } from "./latch";
 import { characterById, DEFAULT_CHARACTER } from "./characters/registry";
@@ -26,6 +26,7 @@ interface Turn {
   content: string;
   pending?: boolean;
   error?: boolean;
+  instant?: ChatInstantHit;
 }
 
 const PROVIDERS: { value: string; label: string }[] = [
@@ -180,7 +181,17 @@ My question: ${t.content}`, imageDataUrl: chainCtx.image || undefined }
         },
         (line) => setStatus(line),
         undefined,
-        { companionId: info.buddyId },
+        {
+          companionId: info.buddyId,
+          onInstant: (hit) => {
+            setTurns((current) => {
+              const copy = [...current];
+              const last = copy[copy.length - 1];
+              if (last?.role === "assistant") copy[copy.length - 1] = { ...last, instant: hit };
+              return copy;
+            });
+          },
+        },
       );
       setTurns((current) => {
         const copy = [...current];
@@ -268,6 +279,11 @@ My question: ${t.content}`, imageDataUrl: chainCtx.image || undefined }
                 <li key={index} className={"turn " + turn.role}>
                   <span className="who">{turn.role === "user" ? "You" : name}</span>
                   <p className={"bubble" + (turn.error ? " error" : "")}>{turn.content}</p>
+                  {turn.role === "assistant" && turn.instant && (
+                    <div className="instant-chat-chip" title="Ran locally with zero LLM tokens">
+                      ⚡ Instant{(turn.instant.stepCount ?? 1) > 1 ? " (" + turn.instant.stepCount + " steps)" : ""}{turn.instant.title ? " · " + turn.instant.title : ""} · {turn.instant.elapsedMs} ms · Saved ~{(turn.instant.estMsSaved / 1000).toFixed(1)}s
+                    </div>
+                  )}
                 </li>
               ),
             )}

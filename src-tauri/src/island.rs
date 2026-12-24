@@ -323,6 +323,8 @@ pub fn skin_default_meta(skin: &str, grokbot_color: Option<&str>) -> (String, St
         "tension" => ("Tension".into(), "#f43f5e".into()),
         "wink-beats" | "wink-cat" | "wink-crown" => ("Wink".into(), "#f4f4f6".into()),
         "fluffy" => ("Fluffy".into(), "#e879f9".into()),
+        "cat-obsidian" => ("Obsidian Cat".into(), "#e9b53a".into()),
+        "cat-tabby" => ("Ginger Cat".into(), "#f97316".into()),
         _ => ("Sidekix".into(), "#ff5c47".into()),
     }
 }
@@ -2040,5 +2042,16 @@ mod tests {
         assert_eq!(m.title, "This Is Who I Am");
         assert_eq!(m.artist, "Celeste");
         assert!(m.playing);
+    }
+
+    #[test]
+    fn cat_skins_map_to_expected_display_names_and_aura_colors() {
+        let (obs_name, obs_color) = skin_default_meta("cat-obsidian", None);
+        assert_eq!(obs_name, "Obsidian Cat");
+        assert_eq!(obs_color, "#e9b53a");
+
+        let (tabby_name, tabby_color) = skin_default_meta("cat-tabby", None);
+        assert_eq!(tabby_name, "Ginger Cat");
+        assert_eq!(tabby_color, "#f97316");
     }
 }

@@ -121,6 +121,8 @@ import { LatchStrip } from "./LatchStrip";
 import { usePeekMorph } from "./peekMorph";
 import { anchorSlotForChat, anchorSlotBottom, waitForResizePaint } from "./slotAnchor";
 import { buildDocContext, DocChips, type DocChip } from "./DocChips";
+import { setPanelOverride } from "./api";
+import { COMPACT_EMPTY_H, COMPACT_MAX_H, COMPACT_W, isVisibleMessage, needsLargeWindow } from "./compactPill";
 
 type Mode = "orb" | "chat" | "menu";
 
@@ -283,6 +285,18 @@ export default function App() {
   const pttFoldedBefore = useRef(false);
   // Auto-collapse after send: timer of a collapse waiting out its short beat (0 = none).
   const collapseTimer = useRef(0);
+
+  // ---- Compact pill: the chat opens as one small single-bar pill and only grows to the full
+  // saved panel when the content needs it (see compactPill.ts). The size is a temporary Rust
+  // override per window, so the saved panel size (settings.json) never changes.
+  const [manualExpanded, setManualExpanded] = useState(false);
+  const manualExpandedRef = useRef(false);
+  manualExpandedRef.current = manualExpanded;
+  /** Last compact height applied (null = full panel, undefined = nothing applied yet). */
+  const appliedPill = useRef<{ w: number; h: number } | null | undefined>(undefined);
+  /** Last measured compact height for a short reply, reused when the chat reopens. */
+  const lastPillH = useRef(COMPACT_EMPTY_H);
+  const [pillTick, setPillTick] = useState(0);
   const modeRef = useRef(mode);
   const mutedRef = useRef(muted);
   const busyRef = useRef(busy);
@@ -370,6 +384,8 @@ export default function App() {
       setOrbMode(false);
       // Anchor the slot to the edge that stays put across the resize, before the window moves.
       await anchorSlotForChat();
+      // Compact pill: pick the opening size before the window grows, so it never flashes full.
+      await applyPill(desiredPill()).catch(() => undefined);
       const beforeH = window.innerHeight;
       const actual = await setWindowMode("chat");
       if (token !== showToken.current) {
@@ -723,6 +739,7 @@ export default function App() {
     setAttachment(null);
     setError(null);
     setDraft("");
+    setManualExpanded(false);
   }
 
   function closeTab(id: string) {
@@ -1196,6 +1213,42 @@ export default function App() {
       busyRef.current = false;
       setStreaming(false);
     }
+  }
+
+  // Compact pill helpers (plain functions: they only read refs and the DOM).
+  function pillInput() {
+    const tray = traysRef.current[activeTabRef.current];
+    return {
+      manualExpanded: manualExpandedRef.current,
+      settingsOpen,
+      paletteOpen,
+      wizardOpen: wizard,
+      chainLength: chainRef.current.length,
+      hasAttachment: !!attachment,
+      docChips: docsRef.current.length,
+      trayItems: tray ? tray.context.length + tray.outputs.length : 0,
+      mediaCard: !!media.info,
+      permissionAsks: permAsks.length,
+      taskChecklist: !!job,
+      error: !!error,
+      tabCount: tabIdsRef.current.length,
+      messages,
+    };
+  }
+  function pillHasVisibleMessages() {
+    return messages.some(isVisibleMessage);
+  }
+  /** The size the pill wants right now from state alone (measurement refines the height). */
+  function desiredPill(): { w: number; h: number } | null {
+    if (needsLargeWindow(pillInput())) return null;
+    if (!pillHasVisibleMessages()) return { w: COMPACT_W, h: COMPACT_EMPTY_H };
+    return { w: COMPACT_W, h: Math.min(COMPACT_MAX_H, Math.max(COMPACT_EMPTY_H, lastPillH.current)) };
+  }
+  async function applyPill(next: { w: number; h: number } | null) {
+    const prev = appliedPill.current;
+    if (prev !== undefined && ((prev === null && next === null) || (prev && next && prev.w === next.w && prev.h === next.h))) return;
+    appliedPill.current = next;
+    await setPanelOverride(next ? next.w : null, next ? next.h : null);
   }
 
   const sendRef = useRef(sendText);
@@ -1997,6 +2050,74 @@ export default function App() {
     };
   }, []);
 
+  // Compact pill: keep the panel size in step with what the chat shows while it is open.
+  const pillLarge = needsLargeWindow(pillInput());
+  const pillVisible = pillHasVisibleMessages();
+  const pillCompact = mode === "chat" && !pillLarge;
+  useEffect(() => {
+    if (mode !== "chat") {
+      // Closed: back to a fresh pill next time (the override itself is replaced on the next open).
+      if (manualExpandedRef.current) setManualExpanded(false);
+      lastPillH.current = COMPACT_EMPTY_H;
+      return;
+    }
+    // Folding closed: never resize while the popover folds away.
+    if (!wantOpen) return;
+    if (pillLarge) {
+      void applyPill(null).catch(() => undefined);
+      return;
+    }
+    if (!pillVisible) {
+      lastPillH.current = COMPACT_EMPTY_H;
+      void applyPill({ w: COMPACT_W, h: COMPACT_EMPTY_H }).catch(() => undefined);
+      return;
+    }
+    const frame = window.requestAnimationFrame(() => {
+      const panel = document.querySelector<HTMLElement>(".orb-panel");
+      const thread = panel?.querySelector<HTMLElement>(".thread");
+      const bar = panel?.querySelector<HTMLElement>(".composer-bar");
+      if (!panel || !thread || !bar) return;
+      // Extra context (task permission pill, zoomed picture, ...) wants the full panel.
+      const extras = Array.from(panel.querySelectorAll<HTMLElement>(".task-perms-pill, .shot-zoom"));
+      if (extras.some((el) => el.offsetHeight > 0)) {
+        void applyPill(null).catch(() => undefined);
+        return;
+      }
+      const cs = getComputedStyle(panel.querySelector<HTMLElement>(".orb-panel-content") ?? panel);
+      const pad = (parseFloat(cs.paddingTop) || 0) + (parseFloat(cs.paddingBottom) || 0);
+      let content = 0;
+      for (const child of Array.from(thread.children) as HTMLElement[]) {
+        const m = getComputedStyle(child);
+        content += child.offsetHeight + (parseFloat(m.marginTop) || 0) + (parseFloat(m.marginBottom) || 0);
+      }
+      const threadPad = (parseFloat(getComputedStyle(thread).paddingTop) || 0) + (parseFloat(getComputedStyle(thread).paddingBottom) || 0);
+      const row = Math.max(bar.offsetHeight, 32);
+      const need = Math.ceil(pad + content + threadPad + 6 + row);
+      if (need > COMPACT_MAX_H) {
+        void applyPill(null).catch(() => undefined);
+        return;
+      }
+      const target = Math.max(COMPACT_EMPTY_H, need);
+      lastPillH.current = target;
+      const prev = appliedPill.current;
+      if (prev && Math.abs(prev.h - target) < 4) return;
+      void applyPill({ w: COMPACT_W, h: target }).catch(() => undefined);
+    });
+    return () => window.cancelAnimationFrame(frame);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, [mode, wantOpen, pillLarge, pillVisible, messages, manualExpanded, settingsOpen, paletteOpen, attachment, docs, chain, trays, media, permAsks, job, error, tabIds, wizard, pillTick]);
+
+  // Compact pill: streamed text, images and layout changes re-measure the short reply.
+  useEffect(() => {
+    if (mode !== "chat" || !wantOpen) return;
+    const thread = document.querySelector<HTMLElement>(".orb-panel .thread");
+    if (!thread || typeof ResizeObserver === "undefined") return;
+    const ro = new ResizeObserver(() => setPillTick((n) => (n + 1) % 1000000));
+    ro.observe(thread);
+    for (const child of Array.from(thread.children)) ro.observe(child);
+    return () => ro.disconnect();
+  }, [mode, wantOpen, messages, pillLarge]);
+
   // Companion-to-chat morph: the one companion rises to peek over the chat panel and rides back down on close.
   usePeekMorph(mode === "chat", mode === "chat" && wantOpen, characterById(skin));
 
@@ -2109,6 +2230,10 @@ export default function App() {
           open={wantOpen}
           up={chatUp}
           hidden={away}
+          compact={pillCompact}
+          compactEmpty={!pillVisible}
+          manualExpanded={manualExpanded}
+          onToggleExpand={() => setManualExpanded((v) => !v)}
           glassBackground={glassBackground}
           glassShape={glassShape}
           dropActive={dropActive}
@@ -2278,6 +2403,7 @@ export default function App() {
               }}
               onSaveCode={(lang, code) => void saveCode(lang, code)}
               onSaveReply={(content) => void saveReply(content)}
+              hideEmpty={pillCompact}
               onQuick={(id) => {
                 onMenuAction(id);
               }}

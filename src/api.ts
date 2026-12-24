@@ -101,6 +101,12 @@ export function panelSize(width?: number, height?: number, save = false): Promis
   return invoke("panel_size", { width: width ?? null, height: height ?? null, save });
 }
 
+/** Compact pill: temporarily show this window's chat panel small (logical px), or pass null to
+ *  go back to the saved panel size. Never saved to settings. */
+export function setPanelOverride(width: number | null, height: number | null): Promise<void> {
+  return invoke("set_panel_override", { width, height });
+}
+
 export interface SourceLink {
   title: string;
   url: string;

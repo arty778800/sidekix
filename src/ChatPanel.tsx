@@ -98,6 +98,8 @@ interface ChatPanelProps {
   onSaveCode: (lang: string, code: string) => void;
   onSavePreview?: (filename: string, content: string) => void;
   onSaveReply: (content: string) => void;
+  /** Compact pill: hide the empty "Ask Grok anything" hero and quick buttons. */
+  hideEmpty?: boolean;
 }
 
 
@@ -131,6 +133,7 @@ export function ChatPanel({
   onSaveCode,
   onSavePreview,
   onSaveReply,
+  hideEmpty = false,
 }: ChatPanelProps) {
   const threadRef = useRef<HTMLOListElement>(null);
   const [zoom, setZoom] = useState<{ src: string; title: string } | null>(null);
@@ -154,7 +157,7 @@ export function ChatPanel({
       {job && <TaskChecklist job={job} onStop={onStop} />}
       <TaskPermsPill />
       <ol className="thread" ref={threadRef} aria-label="Conversation">
-        {messages.length === 0 && !working && (
+        {messages.length === 0 && !working && !hideEmpty && (
           <li className="empty">
             <BlurFade delay={0.04} offset={8}>
               <p>Ask Grok anything. Say “research …” and it searches with sources. Highlight text anywhere and use the highlighted-text shortcut (in Settings, Actions and Shortcuts) to explain, summarize, translate or rewrite it.</p>

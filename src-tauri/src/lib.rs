@@ -279,6 +279,7 @@ pub fn run() {
             chat_drag_step,
             save_rest_x,
             panel_size,
+            set_panel_override,
             orb_log,
             hotkeys_suspend,
             hotkeys_resume,
@@ -1113,6 +1114,34 @@ fn panel_size(
     }
     let (width, height) = layout::panel_size();
     Ok(PanelSize { width, height })
+}
+
+/// Compact pill: temporarily show this window's chat panel at a small size (width/height,
+/// logical px), or clear it (null) to go back to the saved panel size. Keyed by window label,
+/// so the main Sidekix and each buddy-N keep their own. Never saved to settings.json. If the
+/// chat is open, the window is re-placed atomically around the companion's foot (same path as
+/// a corner resize) and the page gets the new orb-layout.
+#[tauri::command]
+fn set_panel_override(
+    app: tauri::AppHandle,
+    window: WebviewWindow,
+    width: Option<f64>,
+    height: Option<f64>,
+) -> Result<(), String> {
+    let size = match (width, height) {
+        (Some(w), Some(h)) => Some((w, h)),
+        _ => None,
+    };
+    let stored = size.map(|(w, h)| (w.round().max(layout::OVERRIDE_MIN_W), h.round().max(layout::OVERRIDE_MIN_H)));
+    if layout::panel_override(window.label()) == stored {
+        return Ok(());
+    }
+    layout::set_panel_override(window.label(), size);
+    let mode = buddies::window_mode(&app, window.label());
+    if mode.is_chat() {
+        refit_chat(&app, &window, mode)?;
+    }
+    Ok(())
 }
 
 /// v0.8.6: "Show / hide Sidekix" from the command palette. Same as the toggle hotkey.

@@ -517,6 +517,43 @@ pub fn preferred_panel() -> (f64, f64) {
     )
 }
 
+/// Compact pill: a temporary per-window panel size (logical px) that replaces the preferred
+/// size while the chat is shown small. It never touches PREF_W / PREF_H or settings.json, so
+/// clearing it brings back exactly the size the user picked. Keyed by window label
+/// ("main", "buddy-N").
+static PANEL_OVERRIDE: Mutex<Option<std::collections::HashMap<String, (f64, f64)>>> = Mutex::new(None);
+
+/// Smallest compact pill the layout accepts (logical px).
+pub const OVERRIDE_MIN_W: f64 = 280.0;
+pub const OVERRIDE_MIN_H: f64 = 52.0;
+
+/// Set (Some) or clear (None) this window's temporary panel size.
+pub fn set_panel_override(label: &str, size: Option<(f64, f64)>) {
+    let mut guard = PANEL_OVERRIDE.lock().expect("layout");
+    let map = guard.get_or_insert_with(Default::default);
+    match size {
+        Some((w, h)) if w.is_finite() && h.is_finite() => {
+            map.insert(label.to_string(), (w.round().max(OVERRIDE_MIN_W), h.round().max(OVERRIDE_MIN_H)));
+        }
+        _ => {
+            map.remove(label);
+        }
+    }
+}
+
+pub fn panel_override(label: &str) -> Option<(f64, f64)> {
+    PANEL_OVERRIDE
+        .lock()
+        .expect("layout")
+        .as_ref()
+        .and_then(|m| m.get(label).copied())
+}
+
+/// The panel size this window should show: its compact override, or the preferred size.
+pub fn panel_pref_for(label: &str) -> (f64, f64) {
+    panel_override(label).unwrap_or_else(preferred_panel)
+}
+
 /// Work area of the window's monitor in physical pixels (x, y, w, h).
 fn work_area_px(window: &WebviewWindow) -> Option<(i32, i32, i32, i32)> {
     let monitor = window
@@ -856,7 +893,7 @@ fn compute(window: &WebviewWindow, mode: WindowMode, foot: (f64, f64)) -> Option
         dpi,
         work,
         foot,
-        panel_pref: preferred_panel(),
+        panel_pref: panel_pref_for(window.label()),
     });
     Some((l, dpi))
 }

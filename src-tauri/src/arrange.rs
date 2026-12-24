@@ -29,8 +29,10 @@ pub fn peek_headroom(z: f64) -> f64 {
     172.0 * z + 10.0
 }
 /// The panel never gets shorter than this, even on a tiny screen.
-pub const MIN_PANEL_SHOWN_H: f64 = 200.0;
-pub const MIN_PANEL_SHOWN_W: f64 = 320.0;
+/// Compact pill: the shown panel may be as small as a single-bar pill (about 600x60), so the
+/// floor is low; the full panel's own minimum (420x520) is enforced by layout.rs / settings.
+pub const MIN_PANEL_SHOWN_H: f64 = 52.0;
+pub const MIN_PANEL_SHOWN_W: f64 = 280.0;
 /// Right-click menu window.
 pub const MENU: f64 = 460.0;
 
@@ -294,5 +296,60 @@ mod tests {
         let base = arrange(input(Kind::Collapsed, 1.0, seat_foot_y(WORK, 1.0)));
         assert!((l.window.w - base.window.w * 1.5).abs() <= 1.5);
         assert!((l.window.h - base.window.h * 1.5).abs() <= 1.5);
+    }
+    #[test]
+    fn compact_pill_panel_above_keeps_its_size_and_the_foot() {
+        for (pw, ph) in [(600.0, 60.0), (600.0, 120.0), (600.0, 240.0)] {
+            for pct in [50.0, 100.0, 150.0, 200.0] {
+                let z = pct / 100.0;
+                let seat = seat_foot_y(WORK, 1.0);
+                let mut i = input(Kind::PanelAbove, z, seat);
+                i.panel_pref = (pw, ph);
+                let l = arrange(i);
+                let panel = l.panel.expect("panel");
+                assert_eq!((panel.w, panel.h), (pw, ph), "scale {pct} pill {pw}x{ph}");
+                // Foot stays on its seat.
+                assert!((l.window.y + l.foot.1 - seat).abs() <= 1.0, "scale {pct}");
+                // Full peek headroom above the pill.
+                assert_eq!(panel.y, peek_headroom(z), "scale {pct}");
+                // Pill bottom is above the trigger top, centred, inside the window.
+                let trigger_top = l.foot.1 - trigger_above_foot(z);
+                assert!(panel.y + panel.h <= trigger_top - PANEL_GAP + 0.01, "scale {pct}");
+                assert!(((panel.x + panel.w / 2.0) - l.window.w / 2.0).abs() <= 0.01);
+                assert!(panel.y + panel.h <= l.window.h);
+                assert!(l.window.y >= 0.0);
+            }
+        }
+    }
+
+    #[test]
+    fn compact_pill_panel_below_keeps_its_size_and_the_foot() {
+        for (pw, ph) in [(600.0, 60.0), (600.0, 120.0), (600.0, 240.0)] {
+            for pct in [50.0, 100.0, 150.0, 200.0] {
+                let z = pct / 100.0;
+                let mut i = input(Kind::PanelBelow, z, 420.0);
+                i.panel_pref = (pw, ph);
+                let l = arrange(i);
+                let panel = l.panel.unwrap();
+                assert_eq!((panel.w, panel.h), (pw, ph), "scale {pct} pill {pw}x{ph}");
+                assert!((l.window.y + l.foot.1 - 420.0).abs() <= 1.0, "scale {pct}");
+                assert!(panel.y >= l.foot.1 + 4.0 * z + PANEL_GAP - 0.01, "scale {pct}");
+                assert!(panel.y + panel.h <= l.window.h);
+            }
+        }
+    }
+
+    #[test]
+    fn compact_pill_grows_to_the_full_panel_around_the_same_foot() {
+        let seat = seat_foot_y(WORK, 1.0);
+        let mut pill = input(Kind::PanelAbove, 1.5, seat);
+        pill.panel_pref = (600.0, 60.0);
+        let mut full = input(Kind::PanelAbove, 1.5, seat);
+        full.panel_pref = (897.0, 520.0);
+        let a = arrange(pill);
+        let b = arrange(full);
+        assert!((a.window.y + a.foot.1 - seat).abs() <= 1.0);
+        assert!((b.window.y + b.foot.1 - seat).abs() <= 1.0);
+        assert_eq!((b.panel.unwrap().w, b.panel.unwrap().h), (897.0, 520.0));
     }
 }

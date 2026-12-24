@@ -8,7 +8,7 @@ import { listen } from "@tauri-apps/api/event";
 import { panelSize, type ActiveProviderMode, type PanelSize } from "./api";
 import { beginChatDragOrClick } from "./drag";
 import { HugeiconsIcon } from "@hugeicons/react";
-import { Add01Icon, Cancel01Icon, Download04Icon, Settings01Icon } from "@hugeicons/core-free-icons";
+import { Add01Icon, ArrowExpand01Icon, ArrowShrink01Icon, Cancel01Icon, Download04Icon, Settings01Icon } from "@hugeicons/core-free-icons";
 import {
   GlassPopover,
   GlassPopoverClose,
@@ -79,6 +79,13 @@ interface ChatPopoverProps {
   title?: string;
   /** Full parity: a spawned companion's provider picker, right after the provider pill. */
   headerExtra?: ReactNode;
+  /** Compact pill: the panel is a small single-bar pill (or a short reply above that bar). */
+  compact?: boolean;
+  /** Compact pill: no visible messages yet, so the pill is just the one bar. */
+  compactEmpty?: boolean;
+  /** Compact pill: the user expanded the panel by hand (show the shrink-to-pill button). */
+  manualExpanded?: boolean;
+  onToggleExpand?: () => void;
   children: ReactNode;
 }
 
@@ -114,6 +121,10 @@ export function ChatPopover({
   providerFlavor,
   title,
   headerExtra,
+  compact = false,
+  compactEmpty = false,
+  manualExpanded = false,
+  onToggleExpand,
   children,
 }: ChatPopoverProps) {
   // Mounted closed first, so the popover has an orb-sized button to unfold from.
@@ -284,6 +295,8 @@ export function ChatPopover({
             initialFocus="#composer"
             data-laid="1"
             className={`orb-ui orb-panel rounded-[22px] p-3 text-white!${calm ? " is-calm" : ""}`}
+            data-compact={compact ? "1" : undefined}
+            data-compact-empty={compact && compactEmpty ? "1" : undefined}
             style={{ width: panel.width, height: panel.height }}
           >
             {glassBackground ? (
@@ -318,6 +331,19 @@ export function ChatPopover({
                   {talkHint ? <GlassPopoverDescription className="talk-hint">{talkHint}</GlassPopoverDescription> : null}
                 </div>
                 <div className="chat-head-btns">
+                  {onToggleExpand && (compact || manualExpanded) && (
+                    <OrbTip text={compact ? "Expand to the full chat" : "Shrink to the small pill"}>
+                      <button
+                        type="button"
+                        className="chat-hdr-btn chat-expand-btn"
+                        aria-label={compact ? "Expand to the full chat" : "Shrink to the small pill"}
+                        aria-pressed={!compact}
+                        onClick={onToggleExpand}
+                      >
+                        <HugeiconsIcon icon={compact ? ArrowExpand01Icon : ArrowShrink01Icon} size={16} />
+                      </button>
+                    </OrbTip>
+                  )}
                   <OrbTip text="New chat tab">
                     <button type="button" className="chat-hdr-btn" aria-label="New chat tab" onClick={onNewTab}>
                       <HugeiconsIcon icon={Add01Icon} size={18} />
@@ -398,7 +424,7 @@ export function ChatPopover({
               </div>
             )}
             <SpectrumBorder active={showPopover && !hidden} state={borderState} />
-            {up ? (
+            {compact ? null : up ? (
               <>
                 {corner("w", "n")}
                 {corner("e", "n")}

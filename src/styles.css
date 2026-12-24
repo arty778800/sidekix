@@ -5446,3 +5446,116 @@ html.buddy-chat-host .panel-resize {
   background: #4ade80;
   box-shadow: 0 0 6px #4ade80;
 }
+
+/* ---- Compact pill: the chat opens as one small single-bar pill (composer + its icons, then
+   expand, +, gear, close on the same row). A short reply sits right above that bar inside the
+   same pill. Anything richer opens the full saved panel with the standard header. The size
+   itself comes from Rust (--lay-panel-w / --lay-panel-h) through a temporary override.
+   Fit pass: 640x66 empty pill, even 10px padding on every side, true pill ends (radius 999px,
+   which SpectrumBorder follows through --panel-radius), and one 44px row for the composer and
+   the round buttons. ---- */
+.orb-panel[data-compact="1"] {
+  --panel-pad: 10px;
+  --panel-radius: 999px;
+  min-width: 0 !important;
+  min-height: 0 !important;
+}
+.orb-panel[data-compact="1"] .orb-panel-content {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto;
+  grid-template-rows: minmax(0, 1fr) 44px;
+  gap: 6px 10px;
+  align-items: center;
+  padding: 10px 12px;
+}
+.orb-panel[data-compact="1"][data-compact-empty="1"] .orb-panel-content {
+  grid-template-rows: 44px;
+}
+/* No title row or tabs in the pill: only the round header buttons, on the bar row at the right. */
+.orb-panel[data-compact="1"] .chat-head-text,
+.orb-panel[data-compact="1"] .chat-tabs,
+.orb-panel[data-compact="1"] .panel-resize {
+  display: none !important;
+}
+.orb-panel[data-compact="1"] .chat-head {
+  grid-column: 2;
+  grid-row: 2;
+  min-height: 0;
+  height: 44px;
+  padding: 0;
+  gap: 0;
+  align-items: center;
+}
+.orb-panel[data-compact="1"][data-compact-empty="1"] .chat-head {
+  grid-row: 1;
+}
+.orb-panel[data-compact="1"] .chat-head-btns {
+  gap: 6px;
+  height: 44px;
+  align-items: center;
+}
+.orb-panel[data-compact="1"] .panel-body {
+  display: contents;
+}
+.orb-panel[data-compact="1"] .thread {
+  grid-column: 1 / -1;
+  grid-row: 1;
+  min-height: 0;
+  align-self: stretch;
+}
+.orb-panel[data-compact="1"][data-compact-empty="1"] .thread {
+  display: none;
+}
+.orb-panel[data-compact="1"] .composer-bar {
+  grid-column: 1;
+  grid-row: 2;
+  min-width: 0;
+  height: 44px;
+}
+.orb-panel[data-compact="1"][data-compact-empty="1"] .composer-bar {
+  grid-row: 1;
+}
+/* Composer as one row: the message box, then snip, paperclip, analyze, send and mic. */
+.orb-panel[data-compact="1"] .composer-surface {
+  height: 44px;
+  box-sizing: border-box;
+  border-radius: 999px;
+  overflow: hidden;
+}
+.orb-panel[data-compact="1"] .voice-surface-content {
+  flex-direction: row !important;
+  align-items: center !important;
+  gap: 6px !important;
+  height: 100%;
+  box-sizing: border-box;
+  padding: 0 6px 0 16px !important;
+}
+.orb-panel[data-compact="1"] .composer-surface textarea {
+  flex: 1 1 auto;
+  width: auto;
+  min-width: 0;
+  min-height: 0;
+  height: 32px;
+  padding: 6px 2px 4px;
+  overflow-y: auto;
+}
+.orb-panel[data-compact="1"] .composer-row {
+  flex: none;
+  min-height: 0;
+  height: 36px;
+  align-items: center;
+}
+.orb-panel[data-compact="1"] .composer-status {
+  display: none;
+}
+.orb-panel[data-compact="1"] .cmp-icon {
+  width: 34px;
+  height: 34px;
+}
+/* Short reply bubbles: a little tighter so one exchange fits the pill. */
+.orb-panel[data-compact="1"] .turn {
+  margin-bottom: 6px;
+}
+.orb-panel[data-compact="1"] .turn .bubble {
+  padding: 7px 12px;
+}

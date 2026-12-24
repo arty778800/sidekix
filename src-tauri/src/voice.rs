@@ -116,7 +116,18 @@ const MIN_RECORDING_BYTES: usize = 1024;
 
 #[tauri::command]
 pub async fn transcribe(app: tauri::AppHandle, audio_base64: String, mime: String) -> Result<String, String> {
-    let settings = settings::load(&app)?.normalized();
+    let island_bid = crate::buddies::active_chat(&app);
+    crate::island::buddy_set_active(&app, &island_bid, "transcribing", "Transcribing voice…");
+    let res = transcribe_inner(&app, audio_base64, mime).await;
+    match &res {
+        Ok(_) => crate::island::buddy_clear(&app, &island_bid),
+        Err(err) => crate::island::buddy_set_active(&app, &island_bid, "error", err),
+    }
+    res
+}
+
+async fn transcribe_inner(app: &tauri::AppHandle, audio_base64: String, mime: String) -> Result<String, String> {
+    let settings = settings::load(app)?.normalized();
     require_key(&settings)?;
     let bytes = base64::engine::general_purpose::STANDARD
         .decode(audio_base64.trim())

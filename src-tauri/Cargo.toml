@@ -27,6 +27,8 @@ tauri-plugin-dialog = "2"
 tauri-plugin-global-shortcut = "2"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+# Phase B5: embedded SQLite + WAL + FTS5 local store.
+rusqlite = { version = "0.32", features = ["bundled"] }
 # Talks to api.x.ai. rustls avoids needing OpenSSL installed on Windows.
 # `stream` is how the reply arrives piece by piece.
 reqwest = { version = "0.12", default-features = false, features = ["json", "multipart", "rustls-tls", "stream", "gzip"] }
@@ -99,6 +101,9 @@ windows = { version = "0.61", features = [
 [target.'cfg(target_os = "macos")'.dependencies]
 keyring = { version = "3.6", features = ["apple-native"] }
 image = { version = "0.25", default-features = false, features = ["png", "jpeg"] }
+objc2 = "0.6"
+objc2-foundation = "0.3"
+objc2-app-kit = { version = "0.3", features = ["NSScreen", "NSWindow", "NSHapticFeedback", "NSView", "NSApplication", "NSGraphics", "NSColor", "NSEvent"] }
 
 [target.x86_64-unknown-linux-gnu.dependencies]
 x11rb = "0.14.0"

@@ -93,6 +93,10 @@ export interface Settings {
   backupModels?: BackupModelSlot[];
   /** Phase A4: probe primary model again automatically after its cooldown expires. */
   backupAutoReturnPrimary?: boolean;
+  /** Native macOS Dynamic Island / notch companion strip. */
+  dynamicIslandEnabled?: boolean;
+  /** Dynamic Island idle behavior: "notch" (hug notch with calm mini-eyes) or "hidden". */
+  dynamicIslandIdleMode?: "notch" | "hidden";
 }
 
 export interface BackupModelSlot {
@@ -678,4 +682,190 @@ export function buddyProviderOverrides(): Promise<Record<string, string>> {
 
 export function buddySetProviderOverride(id: string, provider: string | null): Promise<Record<string, string>> {
   return invoke<Record<string, string>>("buddy_set_provider_override", { id, provider });
+}
+
+
+// ---- Phase B5: Embedded SQLite + WAL + FTS5 ----
+
+export interface DbStatus {
+  path: string;
+  schemaVersion: number;
+  walMode: boolean;
+  threadCount: number;
+  messageCount: number;
+  approvalCount: number;
+  usageCount: number;
+  memoryCount: number;
+  migratedMessages: number;
+  recoveredInterrupted: number;
+}
+
+export interface SearchHit {
+  id: string;
+  threadId: string;
+  companionId?: string | null;
+  role: string;
+  snippet: string;
+  content: string;
+  createdAt: number;
+  rank: number;
+}
+
+export function dbStatus(): Promise<DbStatus> {
+  return invoke("db_status");
+}
+
+export function searchMessages(query: string, limit = 8): Promise<SearchHit[]> {
+  return invoke("search_messages", { query, limit });
+}
+
+// ---- Native macOS Dynamic Island ----
+
+export interface NotchGeometry {
+  hasNotch: boolean;
+  screenX: number;
+  screenY: number;
+  screenWidth: number;
+  screenHeight: number;
+  scaleFactor: number;
+  notchX: number;
+  notchWidth: number;
+  notchHeight: number;
+  canvasWidth?: number;
+  canvasHeight?: number;
+}
+
+export interface IslandMedia {
+  source: string;
+  title: string;
+  artist: string;
+  playing: boolean;
+}
+
+export interface HitRect {
+  x: number;
+  y: number;
+  width: number;
+  height: number;
+}
+
+export type IslandBuddyPhase =
+  | "listening"
+  | "transcribing"
+  | "thinking"
+  | "working"
+  | "tool"
+  | "speaking"
+  | "waiting_approval"
+  | "question"
+  | "done"
+  | "error"
+  | "idle";
+
+export interface IslandBuddyMeta {
+  id: string;
+  name: string;
+  skin: string;
+  color: string;
+}
+
+export interface IslandBuddy {
+  id: string;
+  name: string;
+  skin: string;
+  color: string;
+  phase: IslandBuddyPhase;
+  statusText: string;
+  startedAtMs: number;
+  updatedAtMs: number;
+}
+
+export interface IslandBuddyEvent {
+  id: string;
+  name?: string;
+  skin?: string;
+  color?: string;
+  phase: IslandBuddyPhase;
+  statusText?: string;
+}
+
+export interface IslandState {
+  status: "approval" | "question" | "failed" | "working" | "done" | "unread" | "idle";
+  approvals: number;
+  questions: number;
+  unread: number;
+  failed: boolean;
+  working: boolean;
+  workingSinceMs?: number | null;
+  preview: string;
+  expanded: boolean;
+  hoverExpanded?: boolean;
+  peekActive?: boolean;
+  enabled: boolean;
+  idleMode: "notch" | "hidden";
+  media?: IslandMedia | null;
+  activeBuddies?: IslandBuddy[];
+  primaryBuddy?: IslandBuddyMeta;
+}
+
+export interface IslandSnapshot {
+  state: IslandState;
+  geometry: NotchGeometry;
+}
+
+export interface IslandAttentionUpdate {
+  approvals: number;
+  questions: number;
+  unread: number;
+  failed: boolean;
+  working: boolean;
+  preview: string;
+}
+
+export function islandGetState(): Promise<IslandSnapshot> {
+  return invoke("island_get_state");
+}
+
+export function islandUpdateAttention(update: IslandAttentionUpdate): Promise<void> {
+  return invoke("island_update_attention", { update });
+}
+
+export function islandSetExpanded(expanded: boolean): Promise<void> {
+  return invoke("island_set_expanded", { expanded });
+}
+
+export function islandSyncLayout(): Promise<void> {
+  return invoke("island_sync_layout");
+}
+
+export function islandOpenSidekix(focusKind?: string): Promise<void> {
+  return invoke("island_open_sidekix", { focusKind: focusKind ?? null });
+}
+
+export function islandOpenBuddy(buddyId: string): Promise<void> {
+  return invoke("island_open_buddy", { buddyId });
+}
+
+export function islandBuddyEvent(event: IslandBuddyEvent): Promise<void> {
+  return invoke("island_buddy_event", { event });
+}
+
+export function islandDropFiles(paths: string[]): Promise<void> {
+  return invoke("island_drop_files", { paths });
+}
+
+export function islandHaptic(pattern: "alignment" | "level" | "generic"): Promise<void> {
+  return invoke("island_haptic", { pattern });
+}
+
+export function islandSetHitRect(rect: HitRect, pinned: boolean): Promise<void> {
+  return invoke("island_set_hit_rect", { rect, pinned });
+}
+
+export function islandLogClient(message: string): Promise<void> {
+  return invoke("island_log_client", { message });
+}
+
+export function islandMediaCommand(action: "prev" | "toggle" | "next"): Promise<void> {
+  return invoke("island_media_command", { action });
 }

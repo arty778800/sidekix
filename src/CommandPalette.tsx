@@ -5,7 +5,7 @@
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Search01Icon } from "@hugeicons/core-free-icons";
-import { chordFor, searchAbilities, type Ability, prettyChord } from "./abilities";
+import { chordFor, searchAbilities, type Ability, prettyChord, prettyShortcutText } from "./abilities";
 import type { Settings } from "./api";
 
 interface CommandPaletteProps {
@@ -94,7 +94,7 @@ export function CommandPalette({ open, abilities, settings, onClose }: CommandPa
         <ul className="cmdk-list" id="cmdk-list" role="listbox" ref={listRef} aria-label="Abilities">
           {results.length === 0 && <li className="cmdk-empty">No matching ability.</li>}
           {results.map((ability, index) => {
-            const chord = prettyChord(chordFor(ability, settings)) || ability.gesture || ability.note || "";
+            const chord = prettyChord(chordFor(ability, settings)) || prettyShortcutText(ability.gesture || ability.note || "");
             return (
               <li
                 key={ability.id}

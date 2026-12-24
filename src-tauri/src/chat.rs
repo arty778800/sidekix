@@ -334,6 +334,10 @@ pub async fn ask_grok(
         }
     }
     let history = sanitize(messages)?;
+    let island_buddy_id = companion_id
+        .clone()
+        .unwrap_or_else(|| crate::buddies::chat_for_request(request_id));
+    crate::island::buddy_set_active(&app, &island_buddy_id, "thinking", "Thinking…");
     // SuperGrok CLI speed-up: simple one-shot "open a website / app" requests are done
     // natively right away instead of waiting on the CLI agent's reasoning and tool search.
     if subscription_cli && !research {
@@ -358,6 +362,7 @@ pub async fn ask_grok(
                     if let Ok(info) = launched {
                         emit_provider_mode(&app, request_id, settings::PROVIDER_SUBSCRIPTION_CLI, None);
                         let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: crate::redact::redact_str(&info.message) });
+                        crate::island::buddy_set_active(&app, &island_buddy_id, "done", &info.message);
                         if let Ok(mut map) = EMIT_CONTEXT.lock() {
                             map.remove(&request_id);
                         }
@@ -390,6 +395,7 @@ pub async fn ask_grok(
                                 };
                                 emit_provider_mode(&app, request_id, settings::PROVIDER_SUBSCRIPTION_CLI, None);
                                 let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: crate::redact::redact_str(&reply) });
+                                crate::island::buddy_set_active(&app, &island_buddy_id, "done", &reply);
                                 if let Ok(mut map) = EMIT_CONTEXT.lock() {
                                     map.remove(&request_id);
                                 }
@@ -432,6 +438,7 @@ pub async fn ask_grok(
                         if let Ok(reply) = opened {
                             emit_provider_mode(&app, request_id, settings::PROVIDER_SUBSCRIPTION_CLI, None);
                             let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: crate::redact::redact_str(&reply) });
+                            crate::island::buddy_set_active(&app, &island_buddy_id, "done", &reply);
                             if let Ok(mut map) = EMIT_CONTEXT.lock() {
                                 map.remove(&request_id);
                             }
@@ -500,6 +507,7 @@ pub async fn ask_grok(
                 if let Some(reply) = reply {
                     emit_provider_mode(&app, request_id, &route, None);
                     let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: crate::redact::redact_str(&reply) });
+                    crate::island::buddy_set_active(&app, &island_buddy_id, "done", &reply);
                     if let Ok(mut map) = EMIT_CONTEXT.lock() {
                         map.remove(&request_id);
                     }
@@ -516,6 +524,16 @@ pub async fn ask_grok(
         crate::playbook::begin_request(request_id, "");
     }
     crate::learned_allow::begin_request(&app, request_id);
+    let user_text_for_db = history
+        .iter()
+        .rev()
+        .find(|m| m.role == "user")
+        .map(|m| m.text.as_str())
+        .unwrap_or("");
+    let db_msg_id = crate::db::record_turn_start("default", companion_id.as_deref(), user_text_for_db, request_id);
+    if let Ok(mut buf) = TURN_BUFFER.lock() {
+        buf.insert(request_id, String::new());
+    }
     let (handle, registration) = futures_util::future::AbortHandle::new_pair();
     RUNNING.lock().expect("chat").insert(request_id, handle);
     let host = crate::tools::AppHost::new(app.clone(), request_id);
@@ -568,8 +586,35 @@ pub async fn ask_grok(
     // v0.9.5.2: after a successful request, save a playbook of the window steps that worked and
     // remember site-permission popups the user answered by hand.
     let succeeded = matches!(result, Ok(Ok(())));
+    let captured_reply = TURN_BUFFER
+        .lock()
+        .ok()
+        .and_then(|mut buf| buf.remove(&request_id))
+        .unwrap_or_default();
+    if let Some(ref msg_id) = db_msg_id {
+        let db_status = if succeeded {
+            "done"
+        } else if result.is_err() {
+            "interrupted"
+        } else {
+            "error"
+        };
+        crate::db::record_turn_finish(msg_id, &captured_reply, db_status);
+    }
     let _ = crate::playbook::end_request(request_id, &crate::tools::workspace_dir(&app), succeeded);
     crate::learned_allow::end_request(&app, request_id, succeeded);
+    if succeeded {
+        let done_text = if captured_reply.trim().is_empty() {
+            "Replied".to_string()
+        } else {
+            captured_reply.clone()
+        };
+        crate::island::buddy_set_active(&app, &island_buddy_id, "done", &done_text);
+    } else if result.is_err() {
+        crate::island::buddy_clear(&app, &island_buddy_id);
+    } else if let Ok(Err(ref err)) = result {
+        crate::island::buddy_set_active(&app, &island_buddy_id, "error", err);
+    }
     result.unwrap_or_else(|_| Err(STOPPED.into()))
 }
 
@@ -829,9 +874,19 @@ impl StreamingTextSink {
     }
 }
 
+static TURN_BUFFER: std::sync::LazyLock<std::sync::Mutex<std::collections::HashMap<u32, String>>> =
+    std::sync::LazyLock::new(Default::default);
+
 fn emit_batch(app: &AppHandle, request_id: u32, text: &str) -> Result<(), String> {
     if text.is_empty() {
         return Ok(());
+    }
+    if let Ok(mut map) = TURN_BUFFER.lock() {
+        if let Some(buf) = map.get_mut(&request_id) {
+            if buf.len() < 65_536 {
+                buf.push_str(text);
+            }
+        }
     }
     app.emit(
         "chat-delta",

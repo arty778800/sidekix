@@ -296,9 +296,40 @@ export function chordFromEvent(event: KeyboardEvent): string | null {
   return [...mods, key].join("+");
 }
 
-/** A chord for people: "Super+KeyK" -> "Win+K". */
+export function isMacOS(): boolean {
+  if (typeof navigator === "undefined") return false;
+  return /Mac|iPhone|iPad|iPod/i.test(navigator.platform || navigator.userAgent);
+}
+
+/** A chord for people: on macOS uses native symbols ("Ctrl+Alt+S" -> "⌃⌥S"); on Windows "Win+K". */
 export function prettyChord(chord: string): string {
-  return chord
+  const mac = isMacOS();
+  const trimmed = chord.trim();
+  if (!trimmed) return "";
+  if (mac) {
+    const bare = trimmed.toLowerCase();
+    if (bare === "right shift") return "Right ⇧";
+    if (bare === "left shift") return "Left ⇧";
+    if (bare === "right ctrl" || bare === "right control") return "Right ⌃";
+    if (bare === "left ctrl" || bare === "left control") return "Left ⌃";
+    if (bare === "right alt" || bare === "right option") return "Right ⌥";
+    if (bare === "left alt" || bare === "left option") return "Left ⌥";
+    if (bare === "right win" || bare === "right cmd") return "Right ⌘";
+    if (bare === "left win" || bare === "left cmd") return "Left ⌘";
+    const mapped = trimmed
+      .split("+")
+      .map((part) => {
+        const p = part.trim();
+        const lower = p.toLowerCase();
+        if (lower === "ctrl" || lower === "control") return "⌃";
+        if (lower === "alt" || lower === "option") return "⌥";
+        if (lower === "shift") return "⇧";
+        if (lower === "super" || lower === "meta" || lower === "cmd" || lower === "command" || lower === "win" || lower === "windows") return "⌘";
+        return p.replace(/^Key([A-Z])$/, "$1").replace(/^Digit([0-9])$/, "$1");
+      });
+    return mapped.join("");
+  }
+  return trimmed
     .split("+")
     .map((part) => {
       const p = part.trim();
@@ -309,6 +340,15 @@ export function prettyChord(chord: string): string {
       return p.replace(/^Key([A-Z])$/, "$1").replace(/^Digit([0-9])$/, "$1");
     })
     .join("+");
+}
+
+/** Format inline shortcut text (gestures, notes, hints) with native macOS symbols when on macOS. */
+export function prettyShortcutText(text: string): string {
+  if (!text || !isMacOS()) return text;
+  return text
+    .replace(/(?:Ctrl|Control|Alt|Option|Shift|Win|Cmd|Command|Super|Meta)(?:\+(?:Ctrl|Control|Alt|Option|Shift|Win|Cmd|Command|Super|Meta|[A-Z0-9]|F\d{1,2}))+/g, (m) => prettyChord(m))
+    .replace(/Right Shift/g, "Right ⇧")
+    .replace(/Left Shift/g, "Left ⇧");
 }
 /** Subsequence fuzzy score; higher is better, null when it doesn't match. */
 export function fuzzyScore(query: string, text: string): number | null {

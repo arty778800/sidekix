@@ -860,6 +860,18 @@ impl Host for AppHost {
     }
     fn status(&self, text: &str) {
         let _ = self.app.emit("chat-status", json!({ "id": self.request_id, "text": text }));
+        // Request id 0 is the background CLI pre-warm at launch (lib.rs), not a user request:
+        // never show "Starting SuperGrok CLI session…" as an active Sidekix in the island.
+        if !text.trim().is_empty() && self.request_id != 0 {
+            let bid = crate::buddies::chat_for_request(self.request_id);
+            let lower = text.to_lowercase();
+            let phase = if lower.contains("think") || lower.contains("start") {
+                "thinking"
+            } else {
+                "working"
+            };
+            crate::island::buddy_set_active(&self.app, &bid, phase, text);
+        }
     }
     fn progress(&self, progress: Value) {
         let mut payload = progress;
@@ -868,6 +880,10 @@ impl Host for AppHost {
     }
     fn step(&self, label: &str) {
         self.sink.flush_coalesced();
+        if !label.trim().is_empty() && self.request_id != 0 {
+            let bid = crate::buddies::chat_for_request(self.request_id);
+            crate::island::buddy_set_active(&self.app, &bid, "tool", label);
+        }
         if let Ok(dir) = self.app.path().app_config_dir() {
             if !load_permissions(&dir).show_steps {
                 return;
@@ -900,11 +916,25 @@ impl Host for AppHost {
             let _guard = AskGuard(key);
             crate::rshift::log(&self.app, &format!("tool: asking to {} {}", ask.action, ask.path));
             let _ = self.app.emit_to(crate::buddies::approval_target(&self.app, self.request_id), "tool-permission", json!({ "key": key, "id": self.request_id, "ask": ask }));
+            let island_bid = crate::buddies::chat_for_request(self.request_id);
+            crate::island::buddy_set_active(&self.app, &island_bid, "waiting_approval", &format!("Needs your OK: {}", ask.action));
             // v0.9.5.3: bring Sidekix to the front so the card is above the browser and reachable.
             crate::approval::raise_for_approval(&self.app);
             // v0.9.5.3: no answer within 30 seconds counts as Deny.
             let (decision, timed_out) = crate::approval::wait_or_deny(rx, crate::approval::APPROVAL_TIMEOUT, Decision::Deny).await;
             let _ = self.app.emit("tool-permission-done", json!({ "key": key, "timedOut": timed_out }));
+            crate::island::buddy_set_active(&self.app, &island_bid, "working", "Continuing…");
+            let audit_decision = if timed_out {
+                "timeout"
+            } else {
+                match decision {
+                    Decision::Allow => "allow",
+                    Decision::Always => "always",
+                    Decision::Deny => "deny",
+                }
+            };
+            let audit_summary = format!("{} {}", ask.action, ask.path);
+            crate::db::record_approval(None, &ask.action, audit_decision, &audit_summary);
             crate::rshift::log(&self.app, &format!("tool: answer {decision:?}{}", if timed_out { " (no answer in 30s)" } else { "" }));
             decision
         })
@@ -976,12 +1006,15 @@ pub async fn ask_user_questions(app: &AppHandle, request_id: u32, payload: Value
         "tool-question",
         json!({ "key": key, "id": request_id, "prompt": payload }),
     );
+    let island_bid = crate::buddies::chat_for_request(request_id);
+    crate::island::buddy_set_active(app, &island_bid, "question", "Has a question");
     crate::approval::raise_for_approval(app);
     let answer = match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
         Ok(Ok(val)) => val,
         _ => json!({ "skipped": true, "timedOut": true, "answers": [] }),
     };
     let _ = app.emit("tool-question-done", json!({ "key": key }));
+    crate::island::buddy_set_active(app, &island_bid, "working", "Continuing…");
     answer
 }
 

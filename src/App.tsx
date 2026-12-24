@@ -76,6 +76,8 @@ import {
   quitApp,
   type ActiveProviderMode,
   type ProviderModeStatus,
+  islandBuddyEvent,
+  islandUpdateAttention,
   type Settings,
 } from "./api";
 import { wantsResearch } from "./research";
@@ -1965,6 +1967,16 @@ export default function App() {
         onDropEvent("orb", event.payload.type, event.payload.paths ?? []);
       }),
     );
+    track(
+      listen<{ kind?: string }>("island-focus-chat", (event) => {
+        setUnreadReplies(0);
+        setSettingsOpen(false);
+        setManualExpanded(true);
+        if (event.payload?.kind !== "keep") {
+          void show("chat");
+        }
+      }),
+    );
     return () => {
       dead = true;
       stops.forEach((stop) => stop());
@@ -2003,6 +2015,84 @@ export default function App() {
     window.addEventListener("keydown", onKey);
     return () => window.removeEventListener("keydown", onKey);
   }, [mode]);
+
+  // Sync live attention & working state to the native macOS Dynamic Island.
+  useEffect(() => {
+    if (IS_BUDDY_CHAT) return;
+    const latestApproval = permAsks[0] ? `${permAsks[0].action}: ${permAsks[0].path}` : "";
+    const latestQuestion = activeQuestions[0]?.prompt?.questions?.[0]?.prompt ?? "";
+    const latestReply = [...messages].reverse().find((m) => m.role === "assistant" && !m.pending && m.content.trim())?.content ?? "";
+    const preview =
+      permAsks.length > 0
+        ? latestApproval
+        : activeQuestions.length > 0
+          ? latestQuestion
+          : error
+            ? error
+            : unreadReplies > 0
+              ? latestReply
+              : "";
+    void islandUpdateAttention({
+      approvals: permAsks.length,
+      questions: activeQuestions.length,
+      unread: unreadReplies,
+      failed: Boolean(error),
+      working: busy,
+      preview: preview.slice(0, 140),
+    }).catch(() => undefined);
+  }, [permAsks, activeQuestions, unreadReplies, error, busy, messages]);
+
+  // Push live companion activity (main + every Desktop Crew buddy) to the Dynamic Island
+  // so voice listening, speaking, approvals, questions, and instant Enter sends wake it immediately.
+  const prevIslandPhaseRef = useRef<string>("idle");
+  useEffect(() => {
+    const id = BUDDY_ID ?? "main";
+    const activeSkin = (IS_BUDDY_CHAT ? buddyInfo?.skin : undefined) || skin || "inok-coral";
+    const charName = characterById(activeSkin).name;
+    const displayName =
+      !IS_BUDDY_CHAT && (activeSkin === "inok-coral" || activeSkin === "grok-bot")
+        ? "Grok"
+        : charName;
+
+    let phase: "listening" | "speaking" | "waiting_approval" | "question" | "thinking" | "idle" = "idle";
+    let statusText = "";
+    if (permAsks.length > 0) {
+      phase = "waiting_approval";
+      statusText = `Needs your OK: ${permAsks[0].action}`;
+    } else if (activeQuestions.length > 0) {
+      phase = "question";
+      statusText = activeQuestions[0]?.prompt?.questions?.[0]?.prompt || "Has a question";
+    } else if (listening) {
+      phase = "listening";
+      statusText = "Listening…";
+    } else if (speaking) {
+      phase = "speaking";
+      statusText = "Speaking…";
+    } else if (busy) {
+      phase = "thinking";
+      statusText = "Thinking…";
+    }
+
+    const prev = prevIslandPhaseRef.current;
+    prevIslandPhaseRef.current = phase;
+
+    if (phase !== "idle") {
+      void islandBuddyEvent({
+        id,
+        name: displayName,
+        skin: activeSkin,
+        phase,
+        statusText: statusText.slice(0, 72),
+      }).catch(() => undefined);
+    } else if (prev === "listening" || prev === "speaking" || prev === "waiting_approval" || prev === "question") {
+      void islandBuddyEvent({
+        id,
+        name: displayName,
+        skin: activeSkin,
+        phase: "idle",
+      }).catch(() => undefined);
+    }
+  }, [buddyInfo?.skin, skin, listening, speaking, busy, permAsks, activeQuestions]);
 
   // Reasons the popover may not close on its own while something would be lost:
   // a reply in flight, a recording, an open Settings tab or wizard, or a draft.

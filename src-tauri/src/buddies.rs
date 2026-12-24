@@ -30,6 +30,14 @@ pub fn is_buddy(label: &str) -> bool {
     label.starts_with(PREFIX)
 }
 
+/// Look up the skin id of a spawned buddy ("buddy-N").
+pub fn skin_for(id: &str) -> Option<String> {
+    BUDDIES
+        .lock()
+        .ok()
+        .and_then(|buddies| buddies.iter().find(|(b, _)| b == id).map(|(_, s)| s.clone()))
+}
+
 fn list() -> Vec<BuddyInfo> {
     BUDDIES
         .lock()
@@ -67,6 +75,7 @@ pub fn on_destroyed(app: &AppHandle, label: &str) {
     forget_mode(label);
     crate::layout::forget_anchor(label);
     crate::latch::forget_owner(app, label);
+    crate::island::buddy_clear(app, label);
     if removed {
         changed(app);
     }
@@ -545,6 +554,18 @@ pub fn is_buddy_chat(label: &str) -> bool {
 
 fn buddy_label_for_chat(chat: &str) -> String {
     format!("{PREFIX}{}", chat.trim_start_matches(CHAT_PREFIX))
+}
+
+/// Map any Sidekix window label ("buddychat-N", "buddy-N", or "main") to its canonical
+/// Dynamic Island buddy id ("buddy-N" or "main").
+pub fn buddy_id_for_window(label: &str) -> String {
+    if is_buddy_chat(label) {
+        buddy_label_for_chat(label)
+    } else if is_buddy(label) {
+        label.to_string()
+    } else {
+        "main".to_string()
+    }
 }
 
 /// Margin around the panel inside a buddy chat window (CSS px), matching the CSS inset.

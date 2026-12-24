@@ -1,3 +1,4 @@
+import { prettyShortcutText } from "./abilities";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
 import OrbSwitch from "@/components/orb/OrbSwitch";
 import { openUrl } from "@tauri-apps/plugin-opener";
@@ -851,7 +852,7 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                 id="ptt-right-shift"
                 checked={settings.pttRightShift !== false}
                 onChange={(checked) => patch({ pttRightShift: checked })}
-                hint="Hold Right Shift anywhere, even while Sidekix is in the background, and release to send. Left Shift and a quick tap (a capital letter) never start it. Ctrl+Shift+V still works."
+                hint={prettyShortcutText("Hold Right Shift anywhere, even while Sidekix is in the background, and release to send. Left Shift and a quick tap (a capital letter) never start it. Ctrl+Shift+V still works.")}
               >
                 Push-to-Talk (Hold Right Shift)
               </SettingSwitch>
@@ -1080,6 +1081,37 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                 </fieldset>
               )}
               <MeldSetting settings={settings} patch={patch} />
+              <SettingSwitch
+                id="dynamic-island-enabled"
+                checked={settings.dynamicIslandEnabled !== false}
+                onChange={(checked) => {
+                  patch({ dynamicIslandEnabled: checked });
+                  void saveSettings({ ...settings, dynamicIslandEnabled: checked }).then(onSaved).catch(() => undefined);
+                }}
+                hint="Hugs the MacBook notch with live attention alerts, FTS5 search, trackpad haptics, and drag-to-chat."
+              >
+                Dynamic Island notch strip (macOS)
+              </SettingSwitch>
+              <Field
+                id="dynamic-island-idle"
+                label="Dynamic Island when idle"
+                hint="Hug the notch with calm companion eyes, or tuck away until Sidekix is working or needs you."
+              >
+                <select
+                  id="dynamic-island-idle"
+                  className="set-select"
+                  value={settings.dynamicIslandIdleMode === "hidden" ? "hidden" : "notch"}
+                  disabled={settings.dynamicIslandEnabled === false}
+                  onChange={(event) => {
+                    const mode = event.target.value === "hidden" ? "hidden" : "notch";
+                    patch({ dynamicIslandIdleMode: mode });
+                    void saveSettings({ ...settings, dynamicIslandIdleMode: mode }).then(onSaved).catch(() => undefined);
+                  }}
+                >
+                  <option value="notch">Hug notch when idle</option>
+                  <option value="hidden">Hide when idle</option>
+                </select>
+              </Field>
               <Field
                 id="companion-scale"
                 label={
@@ -1180,7 +1212,7 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                 Allow window analysis
               </SettingSwitch>
               <SettingSwitch id="circle-snip" checked={settings.circleSnip !== false} onChange={(checked) => patch({ circleSnip: checked })}>
-                Circle to snip (Ctrl+Shift + draw)
+                {prettyShortcutText("Circle to snip (Ctrl+Shift + draw)")}
               </SettingSwitch>
               <SettingSwitch
                 id="offer-help"

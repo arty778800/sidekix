@@ -2,7 +2,7 @@
   "$schema": "../gen/schemas/desktop-schema.json",
   "identifier": "default",
   "description": "The orb window may open the xAI console in a browser. Chat, settings, and dragging are Rust commands, which Tauri allows by default.",
-  "windows": ["main", "snip", "tip", "offer", "pick", "meld", "meld-*", "buddy-*", "buddychat-*"],
+  "windows": ["main", "snip", "tip", "offer", "pick", "meld", "meld-*", "buddy-*", "buddychat-*", "island"],
   "permissions": [
     "core:default",
     "opener:default",

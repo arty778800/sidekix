@@ -7,6 +7,7 @@ import { TipView } from "./TipView";
 import { OfferView } from "./OfferView";
 import { PickView } from "./PickView";
 import { MeldView } from "./MeldView";
+import { IslandApp } from "./IslandApp";
 import "./frameCap";
 import "./styles.css";
 
@@ -17,6 +18,6 @@ const label = getCurrentWindow().label;
 
 ReactDOM.createRoot(document.getElementById("root") as HTMLElement).render(
   <React.StrictMode>
-    {label === "snip" ? <SnipView /> : label === "tip" ? <TipView /> : label === "offer" ? <OfferView /> : label === "pick" ? <PickView /> : (label === "meld" || label.startsWith("meld-")) ? <MeldView /> : <App />}
+    {label === "island" ? <IslandApp /> : label === "snip" ? <SnipView /> : label === "tip" ? <TipView /> : label === "offer" ? <OfferView /> : label === "pick" ? <PickView /> : (label === "meld" || label.startsWith("meld-")) ? <MeldView /> : <App />}
   </React.StrictMode>,
 );

@@ -12,6 +12,7 @@ mod apps;
 mod brain;
 mod cdp;
 mod chat;
+mod db;
 mod diag;
 mod connectors;
 mod circle;
@@ -26,6 +27,7 @@ mod files;
 mod fullscreen;
 mod help;
 mod history;
+mod island;
 mod latch;
 #[cfg(target_os = "macos")]
 mod macos_win;
@@ -162,6 +164,8 @@ pub fn run() {
             circle::init(app.handle().clone());
             help::init(app.handle().clone());
             perms::init(app.handle().clone());
+            db::init(app.handle());
+            island::init(app.handle());
             winctx::start_watch();
             #[cfg(target_os = "windows")]
             dropfix::start(app.handle().clone());
@@ -218,6 +222,9 @@ pub fn run() {
         })
         .on_window_event(|window, event| {
             // v0.8.7: a monitor or taskbar change (work area) re-checks the collapsed companion.
+    if matches!(event, WindowEvent::ScaleFactorChanged { .. }) && window.label() == "main" {
+        island::island_sync_layout(window.app_handle().clone());
+    }
     if matches!(event, WindowEvent::ScaleFactorChanged { .. } | WindowEvent::Resized(_)) && window.label() == "main" {
         if let Some(webview) = window.app_handle().get_webview_window("main") {
             if let Ok(pos) = webview.outer_position() {
@@ -302,6 +309,20 @@ pub fn run() {
             history::load_history,
             history::save_history,
             history::clear_history,
+            db::db_status,
+            db::search_messages,
+            island::island_get_state,
+            island::island_update_attention,
+            island::island_set_expanded,
+            island::island_sync_layout,
+            island::island_haptic,
+            island::island_open_sidekix,
+            island::island_open_buddy,
+            island::island_buddy_event,
+            island::island_drop_files,
+            island::island_set_hit_rect,
+            island::island_media_command,
+            island::island_log_client,
             chat::ask_grok,
             responses::test_api_key,
             acp_cli::cli_auth_status,
@@ -1161,14 +1182,25 @@ fn quit_app(app: tauri::AppHandle) {
 
 /// "Open <app>" from the page (a voice command or an action). Returns what Sidekix says back.
 #[tauri::command]
-async fn open_app_by_name(name: String) -> Result<String, String> {
+async fn open_app_by_name(
+    app: tauri::AppHandle,
+    window: tauri::WebviewWindow,
+    name: String,
+) -> Result<String, String> {
     let name = name.trim().to_string();
     if name.is_empty() || name.len() > 60 {
         return Err("Which app?".into());
     }
-    tauri::async_runtime::spawn_blocking(move || apps::open_app(&name))
+    let buddy_id = buddies::buddy_id_for_window(window.label());
+    island::buddy_set_active(&app, &buddy_id, "working", &format!("Opening {name}…"));
+    let res = tauri::async_runtime::spawn_blocking(move || apps::open_app(&name))
         .await
-        .map_err(|err| err.to_string())?
+        .map_err(|err| err.to_string())?;
+    match &res {
+        Ok(reply) => island::buddy_set_active(&app, &buddy_id, "done", reply),
+        Err(_) => island::buddy_clear(&app, &buddy_id),
+    }
+    res
 }
 
 #[tauri::command]
@@ -1203,6 +1235,8 @@ fn save_settings(app: tauri::AppHandle, mut settings: settings::Settings) -> Res
     apply_companion_scale(&app, saved.companion_scale);
     latch::set_meld_enabled(saved.window_meld);
     buddies::rescale(&app);
+    island::apply_settings(&app, saved.dynamic_island_enabled, &saved.dynamic_island_idle_mode);
+    island::sync_primary_buddy(&app);
     // Tell every window (main and each spawned sidekick) so live settings such as
     // Voice responses (muted) apply everywhere at once, without a restart.
     let _ = app.emit("settings-changed", &saved);

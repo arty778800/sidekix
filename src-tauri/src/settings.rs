@@ -252,6 +252,12 @@ pub struct Settings {
     /// Phase A4: automatically probe the primary model again once its cooldown expires.
     #[serde(default = "yes")]
     pub backup_auto_return_primary: bool,
+    /// Native macOS Dynamic Island / notch companion strip.
+    #[serde(default = "default_dynamic_island_enabled")]
+    pub dynamic_island_enabled: bool,
+    /// Dynamic Island idle behavior: "notch" (hug notch with calm mini-eyes) or "hidden".
+    #[serde(default = "default_dynamic_island_idle_mode")]
+    pub dynamic_island_idle_mode: String,
 }
 
 pub const MAX_BACKUP_MODEL_SLOTS: usize = 8;
@@ -285,6 +291,14 @@ fn default_cli_reasoning_effort() -> String {
 
 fn default_cli_idle_timeout_secs() -> u64 {
     DEFAULT_CLI_IDLE_TIMEOUT_SECS
+}
+
+fn default_dynamic_island_enabled() -> bool {
+    cfg!(target_os = "macos")
+}
+
+fn default_dynamic_island_idle_mode() -> String {
+    "notch".into()
 }
 
 impl Default for Settings {
@@ -347,6 +361,8 @@ impl Default for Settings {
             window_meld: true,
             backup_models: Vec::new(),
             backup_auto_return_primary: true,
+            dynamic_island_enabled: default_dynamic_island_enabled(),
+            dynamic_island_idle_mode: default_dynamic_island_idle_mode(),
         }
     }
 }

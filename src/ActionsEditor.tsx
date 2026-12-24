@@ -30,7 +30,7 @@ import {
   isModifierCode,
   isShown,
   normalizeChord,
-  prettyChord,
+  isMacOS, prettyChord, prettyShortcutText,
   searchAbilities,
   withChord,
   withShown,
@@ -339,7 +339,7 @@ export function ActionsEditor({ abilities, settings, onChange }: ActionsEditorPr
                   </span>
                   <span className="shortcut-name">
                     {ability.label}
-                    {ability.note && <span className="set-hint">{ability.note}</span>}
+                    {ability.note && <span className="set-hint">{prettyShortcutText(ability.note)}</span>}
                     {conflict.length > 1 && (
                       <span className="shortcut-conflict" role="alert">
                         Also used by {conflict.filter((label) => label !== ability.label).join(", ")}
@@ -347,13 +347,13 @@ export function ActionsEditor({ abilities, settings, onChange }: ActionsEditorPr
                     )}
                     {refused && (
                       <span className="shortcut-conflict" role="alert">
-                        Not active: Windows would not register it ({refused.reason})
+                        Not active: {isMacOS() ? "macOS" : "Windows"} would not register it ({refused.reason})
                       </span>
                     )}
                   </span>
                   {isGesture ? (
                     <span className="shortcut-key shortcut-fixed">
-                      <kbd className="kbd">{ability.gesture}</kbd>
+                      <kbd className="kbd">{prettyShortcutText(ability.gesture ?? "")}</kbd>
                     </span>
                   ) : (
                     <button

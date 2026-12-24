@@ -58,7 +58,7 @@ pub fn scrub_paths(text: &str) -> String {
             k += 1;
         }
     }
-    out
+    crate::redact::redact_str(&out)
 }
 
 /// The folder that holds Sidekix's config folder, matching Tauri's app_config_dir():

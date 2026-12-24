@@ -239,7 +239,7 @@ pub async fn ask(app: &AppHandle, request_id: u32, settings: &Settings, mut hist
         if text.is_empty() {
             return Ok(());
         }
-        app.emit("chat-delta", chat::ChatDelta { id: request_id, text: text.to_string() }).map_err(|err| format!("Could not update the chat window: {err}"))
+        app.emit("chat-delta", chat::ChatDelta { id: request_id, text: crate::redact::redact_str(text) }).map_err(|err| format!("Could not update the chat window: {err}"))
     };
     while let Some(chunk) = stream.next().await {
         let bytes = chunk.map_err(|err| reach_error(&base, &err))?;

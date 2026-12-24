@@ -122,7 +122,9 @@ import { usePeekMorph } from "./peekMorph";
 import { anchorSlotForChat, anchorSlotBottom, waitForResizePaint } from "./slotAnchor";
 import { buildDocContext, DocChips, type DocChip } from "./DocChips";
 import { setPanelOverride } from "./api";
-import { COMPACT_EMPTY_H, COMPACT_MAX_H, COMPACT_W, isVisibleMessage, needsLargeWindow } from "./compactPill";
+import { COMPACT_EMPTY_H, COMPACT_MAX_H, COMPACT_QUESTION_MAX_H, COMPACT_W, isVisibleMessage, needsLargeWindow, summarizeAttention } from "./compactPill";
+import type { ActiveQuestionPrompt, QuestionAnswerItem, QuestionPromptPayload } from "./QuestionCard";
+import { answerQuestion } from "./api";
 
 type Mode = "orb" | "chat" | "menu";
 
@@ -644,6 +646,8 @@ export default function App() {
 
   // ---- v0.8.23: Grok's file tools ----
   const [permAsks, setPermAsks] = useState<TimedAsk[]>([]);
+  const [activeQuestions, setActiveQuestions] = useState<ActiveQuestionPrompt[]>([]);
+  const [unreadReplies, setUnreadReplies] = useState(0);
 
   // v0.9.5.3: backstop for the 30 s auto-deny. The backend sends tool-permission-done when a card
   // times out; if that ever goes missing, a card older than 30 s (plus a small grace) is dropped.
@@ -1229,6 +1233,7 @@ export default function App() {
       trayItems: tray ? tray.context.length + tray.outputs.length : 0,
       mediaCard: !!media.info,
       permissionAsks: permAsks.length,
+      activeQuestions: activeQuestions.length,
       taskChecklist: !!job,
       error: !!error,
       tabCount: tabIdsRef.current.length,
@@ -1241,8 +1246,9 @@ export default function App() {
   /** The size the pill wants right now from state alone (measurement refines the height). */
   function desiredPill(): { w: number; h: number } | null {
     if (needsLargeWindow(pillInput())) return null;
-    if (!pillHasVisibleMessages()) return { w: COMPACT_W, h: COMPACT_EMPTY_H };
-    return { w: COMPACT_W, h: Math.min(COMPACT_MAX_H, Math.max(COMPACT_EMPTY_H, lastPillH.current)) };
+    if (!pillHasVisibleMessages() && activeQuestions.length === 0) return { w: COMPACT_W, h: COMPACT_EMPTY_H };
+    const maxH = activeQuestions.length > 0 ? COMPACT_QUESTION_MAX_H : COMPACT_MAX_H;
+    return { w: COMPACT_W, h: Math.min(maxH, Math.max(COMPACT_EMPTY_H, lastPillH.current)) };
   }
   async function applyPill(next: { w: number; h: number } | null) {
     const prev = appliedPill.current;
@@ -1904,6 +1910,19 @@ export default function App() {
         setPermAsks((list) => list.filter((ask) => ask.key !== event.payload.key));
       }),
     );
+    // Phase A6: multi-choice question cards from the agent/runtime.
+    track(
+      listen<{ key: number; id: number; prompt: QuestionPromptPayload }>("tool-question", (event) => {
+        const { key, id, prompt } = event.payload;
+        if (!requestBelongsHere(id)) return;
+        setActiveQuestions((list) => [...list.filter((q) => q.key !== key), { key, requestId: id, prompt }]);
+      }),
+    );
+    track(
+      listen<{ key: number }>("tool-question-done", (event) => {
+        setActiveQuestions((list) => list.filter((q) => q.key !== event.payload.key));
+      }),
+    );
     // Another local app is asking Grok through Sidekix's brain API.
     track(
       listen<{ requestId: number; id: string; label: string }>("brain-step", (event) => {
@@ -2234,6 +2253,12 @@ export default function App() {
           compactEmpty={!pillVisible}
           manualExpanded={manualExpanded}
           onToggleExpand={() => setManualExpanded((v) => !v)}
+          attention={summarizeAttention(permAsks.length, activeQuestions.length, unreadReplies)}
+          onAttentionClick={() => {
+            setUnreadReplies(0);
+            if (pillCompact) setManualExpanded(true);
+            if (settingsOpen) setSettingsOpen(false);
+          }}
           glassBackground={glassBackground}
           glassShape={glassShape}
           dropActive={dropActive}
@@ -2396,6 +2421,18 @@ export default function App() {
               permissions={permAsks}
               onPermission={answerAsk}
               onPermissionAll={answerAllAsks}
+              questions={activeQuestions}
+              onAnswerQuestion={(key: number, answers: QuestionAnswerItem[]) => {
+                setActiveQuestions((list) => list.filter((q) => q.key !== key));
+                void answerQuestion(key, { skipped: false, answers });
+              }}
+              onSkipQuestion={(key: number) => {
+                setActiveQuestions((list) => list.filter((q) => q.key !== key));
+                void answerQuestion(key, { skipped: true, answers: [] });
+              }}
+              onSendInlineQuestionAnswer={(text: string) => {
+                void sendText(text, null);
+              }}
               onSavePreview={(filename, content) => {
                 const ext = filename.split(".").pop()?.toLowerCase() ?? "";
                 const kind = ext === "md" ? "markdown" : "code";

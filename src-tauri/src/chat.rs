@@ -28,6 +28,7 @@ pub struct IncomingMessage {
     pub image_data_url: Option<String>,
 }
 
+#[derive(Clone)]
 pub(crate) struct Outgoing {
     pub role: String,
     pub text: String,
@@ -356,7 +357,7 @@ pub async fn ask_grok(
                     };
                     if let Ok(info) = launched {
                         emit_provider_mode(&app, request_id, settings::PROVIDER_SUBSCRIPTION_CLI, None);
-                        let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: info.message });
+                        let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: crate::redact::redact_str(&info.message) });
                         if let Ok(mut map) = EMIT_CONTEXT.lock() {
                             map.remove(&request_id);
                         }
@@ -388,7 +389,7 @@ pub async fn ask_grok(
                                     format!("Playing {what} in YouTube Music (default browser).")
                                 };
                                 emit_provider_mode(&app, request_id, settings::PROVIDER_SUBSCRIPTION_CLI, None);
-                                let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: reply });
+                                let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: crate::redact::redact_str(&reply) });
                                 if let Ok(mut map) = EMIT_CONTEXT.lock() {
                                     map.remove(&request_id);
                                 }
@@ -430,7 +431,7 @@ pub async fn ask_grok(
                         };
                         if let Ok(reply) = opened {
                             emit_provider_mode(&app, request_id, settings::PROVIDER_SUBSCRIPTION_CLI, None);
-                            let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: reply });
+                            let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: crate::redact::redact_str(&reply) });
                             if let Ok(mut map) = EMIT_CONTEXT.lock() {
                                 map.remove(&request_id);
                             }
@@ -498,7 +499,7 @@ pub async fn ask_grok(
                 };
                 if let Some(reply) = reply {
                     emit_provider_mode(&app, request_id, &route, None);
-                    let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: reply });
+                    let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: crate::redact::redact_str(&reply) });
                     if let Ok(mut map) = EMIT_CONTEXT.lock() {
                         map.remove(&request_id);
                     }
@@ -517,7 +518,7 @@ pub async fn ask_grok(
     crate::learned_allow::begin_request(&app, request_id);
     let (handle, registration) = futures_util::future::AbortHandle::new_pair();
     RUNNING.lock().expect("chat").insert(request_id, handle);
-    let host = crate::tools::AppHost { app: app.clone(), request_id };
+    let host = crate::tools::AppHost::new(app.clone(), request_id);
     let task = futures_util::future::Abortable::new(
         async {
             let ctx_files = context.unwrap_or_default();
@@ -527,7 +528,7 @@ pub async fn ask_grok(
             } else if subscription_cli {
                 emit_provider_mode(&app, request_id, settings::PROVIDER_SUBSCRIPTION_CLI, None);
                 let app_for_notice = app.clone();
-                crate::acp_cli::execute_with_fallback(
+                crate::acp_cli::execute_with_chain(
                     crate::acp_cli::global_manager(),
                     &host,
                     &settings,
@@ -542,8 +543,11 @@ pub async fn ask_grok(
                             Some(reason.to_string()),
                         );
                     },
-                    |fallback_history, fallback_ctx| async {
-                        crate::responses::ask(&host, &settings, fallback_history, research, fallback_ctx).await
+                    |slot_settings, fallback_history, fallback_ctx| {
+                        let host_ref = &host;
+                        async move {
+                            crate::responses::ask(host_ref, &slot_settings, fallback_history, research, fallback_ctx).await
+                        }
                     },
                 )
                 .await
@@ -555,6 +559,7 @@ pub async fn ask_grok(
         registration,
     );
     let result = task.await;
+    crate::tools::Host::flush_text(&host);
     RUNNING.lock().expect("chat").remove(&request_id);
     if let Ok(mut map) = EMIT_CONTEXT.lock() {
         map.remove(&request_id);
@@ -666,6 +671,164 @@ async fn stream_reply(
     }
 }
 
+/// Phase A2: batch streamed text deltas over a 65 ms window (or immediately at 4 KB)
+/// before emitting Tauri `chat-delta` events.
+pub const COALESCE_WINDOW: Duration = Duration::from_millis(65);
+pub const COALESCE_MAX_BYTES: usize = 4096;
+
+#[derive(Debug)]
+pub struct DeltaCoalescer {
+    buf: String,
+    first_queued_at: Option<std::time::Instant>,
+    window: Duration,
+    max_bytes: usize,
+}
+
+impl Default for DeltaCoalescer {
+    fn default() -> Self {
+        Self::new(COALESCE_WINDOW, COALESCE_MAX_BYTES)
+    }
+}
+
+impl DeltaCoalescer {
+    pub fn new(window: Duration, max_bytes: usize) -> Self {
+        Self {
+            buf: String::new(),
+            first_queued_at: None,
+            window,
+            max_bytes,
+        }
+    }
+
+    pub fn push(&mut self, text: &str, now: std::time::Instant) -> Option<String> {
+        if text.is_empty() {
+            return None;
+        }
+        if self.first_queued_at.is_none() {
+            self.first_queued_at = Some(now);
+        }
+        self.buf.push_str(text);
+        let expired = self
+            .first_queued_at
+            .map(|t| now.saturating_duration_since(t) >= self.window)
+            .unwrap_or(false);
+        if self.buf.len() >= self.max_bytes || expired {
+            return self.flush();
+        }
+        None
+    }
+
+    pub fn flush(&mut self) -> Option<String> {
+        self.first_queued_at = None;
+        if self.buf.is_empty() {
+            None
+        } else {
+            Some(std::mem::take(&mut self.buf))
+        }
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.buf.is_empty()
+    }
+}
+
+struct SinkState {
+    redactor: crate::redact::StreamRedactor,
+    coalescer: DeltaCoalescer,
+    timer_armed: bool,
+}
+
+/// Combines Phase A1 streaming secret redaction with Phase A2 delta coalescing.
+pub struct StreamingTextSink {
+    app: AppHandle,
+    request_id: u32,
+    state: std::sync::Arc<std::sync::Mutex<SinkState>>,
+}
+
+impl StreamingTextSink {
+    pub fn new(app: AppHandle, request_id: u32) -> Self {
+        Self {
+            app,
+            request_id,
+            state: std::sync::Arc::new(std::sync::Mutex::new(SinkState {
+                redactor: crate::redact::StreamRedactor::new(),
+                coalescer: DeltaCoalescer::default(),
+                timer_armed: false,
+            })),
+        }
+    }
+
+    pub fn push(&self, chunk: &str) -> Result<(), String> {
+        if chunk.is_empty() {
+            return Ok(());
+        }
+        let mut to_emit: Option<String> = None;
+        let mut arm_timer = false;
+        if let Ok(mut st) = self.state.lock() {
+            let safe = st.redactor.push(chunk);
+            if !safe.is_empty() {
+                to_emit = st.coalescer.push(&safe, std::time::Instant::now());
+                if to_emit.is_none() && !st.coalescer.is_empty() && !st.timer_armed {
+                    st.timer_armed = true;
+                    arm_timer = true;
+                }
+            }
+        }
+        if let Some(batch) = to_emit {
+            emit_batch(&self.app, self.request_id, &batch)?;
+        }
+        if arm_timer {
+            let app = self.app.clone();
+            let request_id = self.request_id;
+            let state = std::sync::Arc::clone(&self.state);
+            if let Ok(handle) = tokio::runtime::Handle::try_current() {
+                handle.spawn(async move {
+                    tokio::time::sleep(COALESCE_WINDOW).await;
+                    let batch = if let Ok(mut st) = state.lock() {
+                        st.timer_armed = false;
+                        st.coalescer.flush()
+                    } else {
+                        None
+                    };
+                    if let Some(text) = batch {
+                        let _ = emit_batch(&app, request_id, &text);
+                    }
+                });
+            }
+        }
+        Ok(())
+    }
+
+    /// Flush only the coalescer without ending the redactor's sliding tail.
+    pub fn flush_coalesced(&self) {
+        let batch = if let Ok(mut st) = self.state.lock() {
+            st.timer_armed = false;
+            st.coalescer.flush()
+        } else {
+            None
+        };
+        if let Some(text) = batch {
+            let _ = emit_batch(&self.app, self.request_id, &text);
+        }
+    }
+
+    /// Flush both the redactor tail and the coalescer at end of stream / tool call / error.
+    pub fn finish(&self) {
+        let batch = if let Ok(mut st) = self.state.lock() {
+            st.timer_armed = false;
+            let tail = st.redactor.finish();
+            let mut out = st.coalescer.flush().unwrap_or_default();
+            out.push_str(&tail);
+            if out.is_empty() { None } else { Some(out) }
+        } else {
+            None
+        };
+        if let Some(text) = batch {
+            let _ = emit_batch(&self.app, self.request_id, &text);
+        }
+    }
+}
+
 fn emit_batch(app: &AppHandle, request_id: u32, text: &str) -> Result<(), String> {
     if text.is_empty() {
         return Ok(());
@@ -737,6 +900,28 @@ mod tests {
             image_data_url: None,
         }]);
         assert!(err.is_err());
+    }
+
+    #[test]
+    fn coalescer_batches_small_deltas_and_flushes_on_window_size_and_final() {
+        let t0 = std::time::Instant::now();
+        let mut c = DeltaCoalescer::new(Duration::from_millis(65), 16);
+        assert_eq!(c.push("hel", t0), None);
+        assert_eq!(c.push("lo ", t0 + Duration::from_millis(20)), None);
+        // Window elapsed -> flushes combined deltas
+        assert_eq!(
+            c.push("world", t0 + Duration::from_millis(70)),
+            Some("hello world".to_string())
+        );
+        // Size threshold -> immediate flush
+        assert_eq!(
+            c.push("0123456789abcdef", t0 + Duration::from_millis(75)),
+            Some("0123456789abcdef".to_string())
+        );
+        // Final flush on end-of-stream
+        assert_eq!(c.push("tail", t0 + Duration::from_millis(80)), None);
+        assert_eq!(c.flush(), Some("tail".to_string()));
+        assert_eq!(c.flush(), None);
     }
 }
 

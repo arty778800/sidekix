@@ -89,6 +89,33 @@ export interface Settings {
   companionProviderOverrides?: Record<string, string>;
   /** v0.9.5: window melding and stacking (default on; Linux needs X11). */
   windowMeld?: boolean;
+  /** Phase A4: ordered backup model chain (up to 8 slots) for automatic failover. */
+  backupModels?: BackupModelSlot[];
+  /** Phase A4: probe primary model again automatically after its cooldown expires. */
+  backupAutoReturnPrimary?: boolean;
+}
+
+export interface BackupModelSlot {
+  provider: string;
+  model: string;
+}
+
+export interface MacPermissionStatus {
+  supported: boolean;
+  accessibility: boolean;
+  screenRecording: boolean;
+}
+
+export function macosPermissionStatus(): Promise<MacPermissionStatus> {
+  return invoke("macos_permission_status");
+}
+
+export function openMacosPermissionPane(pane: "screen_recording" | "accessibility" | "microphone"): Promise<void> {
+  return invoke("open_macos_permission_pane", { pane });
+}
+
+export function answerQuestion(key: number, answers: unknown): Promise<boolean> {
+  return invoke("answer_question", { key, answers });
 }
 
 export interface PanelSize {

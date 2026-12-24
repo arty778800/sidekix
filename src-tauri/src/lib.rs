@@ -40,6 +40,7 @@ mod overlay;
 mod resize_cover;
 mod pick;
 mod acp_cli;
+mod redact;
 mod responses;
 mod rshift;
 mod selection;
@@ -192,7 +193,7 @@ pub fn run() {
                     if !cli_route {
                         return;
                     }
-                    let host = tools::AppHost { app: handle.clone(), request_id: 0 };
+                    let host = tools::AppHost::new(handle.clone(), 0);
                     match acp_cli::prewarm(&host, &saved).await {
                         Ok(()) => eprintln!("sidekix: pre-warmed subscription CLI session"),
                         Err(err) => eprintln!("sidekix: CLI pre-warm skipped: {}", err.message),
@@ -402,6 +403,9 @@ pub fn run() {
             buddies::buddy_dismiss,
             buddies::buddy_dismiss_all,
             buddies::buddy_open_settings,
+            open_macos_permission_pane,
+            macos_permission_status,
+            tools::answer_question,
         ])
         .build(tauri::generate_context!())
         .expect("error while building Sidekix")
@@ -1177,8 +1181,22 @@ fn save_settings(app: tauri::AppHandle, mut settings: settings::Settings) -> Res
     settings.panel_height = loaded.panel_height;
     // A form never carries the shortcut-migration marker; never let it trigger a second move.
     settings.hotkeys_version = settings::HOTKEYS_VERSION;
+    if settings.backup_models.len() > settings::MAX_BACKUP_MODEL_SLOTS {
+        settings.backup_models.truncate(settings::MAX_BACKUP_MODEL_SLOTS);
+    }
+    let cli_or_auth_changed = loaded.provider_mode != settings.provider_mode
+        || loaded.subscription_cli_enabled != settings.subscription_cli_enabled
+        || loaded.cli_provider != settings.cli_provider
+        || loaded.cli_binary_path != settings.cli_binary_path
+        || loaded.cli_custom_args != settings.cli_custom_args
+        || loaded.cli_reasoning_effort != settings.cli_reasoning_effort
+        || loaded.cli_provider_paths != settings.cli_provider_paths
+        || loaded.api_key != settings.api_key;
     brain::ensure_token(&mut settings, &previous);
     let saved = settings::store(&app, settings)?;
+    if cli_or_auth_changed {
+        acp_cli::global_manager().bump_generation();
+    }
     sync_hotkeys(&app);
     brain::sync(&app);
     apply_login(&app, saved.launch_at_login);
@@ -1291,8 +1309,45 @@ fn show_window(window: &WebviewWindow, focus: bool) {
     let _ = window.show();
     let _ = window.unminimize();
     let _ = window.set_always_on_top(true);
+    #[cfg(target_os = "macos")]
+    if let Ok(raw) = window.ns_window() {
+        let ptr = raw as usize;
+        let _ = window.run_on_main_thread(move || {
+            macos_win::configure_floating_overlay_window(ptr);
+            if !focus {
+                macos_win::order_front_without_activating(ptr);
+            }
+        });
+    }
     if focus {
         let _ = window.set_focus();
+    }
+}
+
+/// Phase A7: open the exact macOS System Settings privacy pane (Screen Recording / Accessibility / Microphone).
+#[tauri::command]
+fn open_macos_permission_pane(pane: String) -> Result<(), String> {
+    #[cfg(target_os = "macos")]
+    {
+        return macos_win::open_system_settings_pane(&pane);
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = pane;
+        Err("macOS System Settings deep-links are only available on macOS.".into())
+    }
+}
+
+/// Phase A7: report live macOS Accessibility & Screen Recording permission state.
+#[tauri::command]
+fn macos_permission_status() -> serde_json::Value {
+    #[cfg(target_os = "macos")]
+    {
+        return serde_json::to_value(macos_win::permission_status()).unwrap_or_default();
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        serde_json::json!({ "supported": false, "accessibility": true, "screenRecording": true })
     }
 }
 

@@ -6,6 +6,8 @@ export const COMPACT_W = 640;
 export const COMPACT_EMPTY_H = 66;
 /** A short reply may grow the pill up to here; taller content opens the full panel. */
 export const COMPACT_MAX_H = 240;
+/** Phase A6: an interactive question card may grow the compact pill up to here. */
+export const COMPACT_QUESTION_MAX_H = 340;
 
 export interface CompactMessage {
   role: string;
@@ -14,6 +16,25 @@ export interface CompactMessage {
   imageDataUrl?: string;
   sources?: unknown[];
   previews?: unknown[];
+}
+
+/** Phase A3: unified attention badge counts across approvals, questions, and unread replies. */
+export interface AttentionSummary {
+  pendingApprovals: number;
+  waitingQuestions: number;
+  unreadReplies: number;
+  total: number;
+}
+
+export function summarizeAttention(
+  pendingApprovals: number,
+  waitingQuestions: number,
+  unreadReplies: number,
+): AttentionSummary {
+  const a = Math.max(0, pendingApprovals);
+  const q = Math.max(0, waitingQuestions);
+  const u = Math.max(0, unreadReplies);
+  return { pendingApprovals: a, waitingQuestions: q, unreadReplies: u, total: a + q + u };
 }
 
 export interface CompactInput {
@@ -27,6 +48,7 @@ export interface CompactInput {
   trayItems: number;
   mediaCard: boolean;
   permissionAsks: number;
+  activeQuestions?: number;
   taskChecklist: boolean;
   error: boolean;
   tabCount: number;

@@ -258,6 +258,106 @@ const CLI_FLAVORS: { id: CliFlavor; name: string; short: string; title: string }
   { id: "custom", name: "Custom ACP", short: "Custom ACP", title: "Custom ACP agent" },
 ];
 
+const BACKUP_PROVIDERS = [
+  { value: "api_key", label: "xAI API" },
+  { value: "grok", label: "SuperGrok CLI" },
+  { value: "claude", label: "Claude CLI" },
+  { value: "codex", label: "Codex CLI" },
+  { value: "gemini", label: "Gemini CLI" },
+  { value: "local", label: "Local" },
+];
+
+function BackupModelsEditor({
+  settings,
+  patch,
+}: {
+  settings: Settings;
+  patch: (part: Partial<Settings>) => void;
+}) {
+  const slots = settings.backupModels ?? [];
+  const [newProvider, setNewProvider] = useState("api_key");
+  const [newModel, setNewModel] = useState("grok-4.7");
+
+  const updateSlots = (next: { provider: string; model: string }[]) => {
+    patch({ backupModels: next.slice(0, 8) });
+  };
+
+  const addSlot = () => {
+    if (slots.length >= 8) return;
+    updateSlots([...slots, { provider: newProvider, model: newModel.trim() }]);
+  };
+
+  const moveSlot = (index: number, delta: -1 | 1) => {
+    const target = index + delta;
+    if (target < 0 || target >= slots.length) return;
+    const copy = [...slots];
+    const [item] = copy.splice(index, 1);
+    copy.splice(target, 0, item);
+    updateSlots(copy);
+  };
+
+  const removeSlot = (index: number) => {
+    updateSlots(slots.filter((_, i) => i !== index));
+  };
+
+  return (
+    <div className="backup-chain-card">
+      <div className="backup-chain-head">
+        <span className="set-label">Backup model chain ({slots.length}/8)</span>
+        <p className="set-hint">Ordered failover slots tried automatically on rate limits, quota exhaustion, or crashes.</p>
+      </div>
+      {slots.length > 0 && (
+        <ol className="backup-chain-list">
+          {slots.map((slot, idx) => (
+            <li key={`${slot.provider}-${slot.model}-${idx}`} className="backup-chain-row">
+              <span className="backup-chain-idx">{idx + 1}.</span>
+              <span className="backup-chain-desc">
+                {BACKUP_PROVIDERS.find((p) => p.value === slot.provider)?.label ?? slot.provider}
+                {slot.model ? ` · ${slot.model}` : ""}
+              </span>
+              <div className="backup-chain-btns">
+                <button type="button" disabled={idx === 0} onClick={() => moveSlot(idx, -1)} title="Move up">↑</button>
+                <button type="button" disabled={idx === slots.length - 1} onClick={() => moveSlot(idx, 1)} title="Move down">↓</button>
+                <button type="button" onClick={() => removeSlot(idx)} title="Remove">×</button>
+              </div>
+            </li>
+          ))}
+        </ol>
+      )}
+      <div className="backup-chain-add">
+        <select
+          aria-label="Backup provider"
+          className="set-select"
+          value={newProvider}
+          onChange={(e) => setNewProvider(e.target.value)}
+        >
+          {BACKUP_PROVIDERS.map((p) => (
+            <option key={p.value} value={p.value}>{p.label}</option>
+          ))}
+        </select>
+        <input
+          type="text"
+          aria-label="Backup model (optional)"
+          placeholder="Model (optional)"
+          value={newModel}
+          onChange={(e) => setNewModel(e.target.value)}
+        />
+        <button type="button" disabled={slots.length >= 8} onClick={addSlot}>
+          Add
+        </button>
+      </div>
+      <SettingSwitch
+        id="backup-auto-return"
+        checked={settings.backupAutoReturnPrimary !== false}
+        onChange={(checked) => patch({ backupAutoReturnPrimary: checked })}
+        hint="Automatically probe your primary model again once its cooldown expires."
+      >
+        Auto-return to primary
+      </SettingSwitch>
+    </div>
+  );
+}
+
 export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: SettingsFormProps) {
   const [settings, setSettings] = useState<Settings | null>(null);
   const [section, setSection] = useState<SectionId>(initialSection ?? "account");
@@ -718,6 +818,7 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                   <Field id="model" label="Model" hint="The Grok model for API chat & fallback. grok-4.7 is the default.">
                     <Choice id="model" value={settings.model} options={MODELS} onChange={(model) => patch({ model })} />
                   </Field>
+                  <BackupModelsEditor settings={settings} patch={patch} />
                   <div className="set-inline-actions">
                     <button
                       type="button"

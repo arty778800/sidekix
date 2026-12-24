@@ -319,8 +319,89 @@ unsafe fn dict_rect(dict: CFDictionaryRef, key: &str) -> Option<CGRect> {
 
 // ---- Scale & coordinate helpers ----
 
+#[link(name = "CoreGraphics", kind = "framework")]
+unsafe extern "C" {
+    fn CGPreflightScreenCaptureAccess() -> bool;
+}
+
 pub fn accessibility_trusted() -> bool {
     unsafe { AXIsProcessTrusted() != 0 }
+}
+
+pub fn screen_recording_granted() -> bool {
+    unsafe { CGPreflightScreenCaptureAccess() }
+}
+
+#[derive(Debug, Clone, serde::Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MacPermissionStatus {
+    pub supported: bool,
+    pub accessibility: bool,
+    pub screen_recording: bool,
+}
+
+pub fn permission_status() -> MacPermissionStatus {
+    MacPermissionStatus {
+        supported: true,
+        accessibility: accessibility_trusted(),
+        screen_recording: screen_recording_granted(),
+    }
+}
+
+/// Phase A7: deep-link directly to the exact macOS System Settings privacy pane.
+pub fn open_system_settings_pane(pane: &str) -> Result<(), String> {
+    let url = match pane {
+        "screen_recording" | "screen-recording" | "screen" => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_ScreenCapture"
+        }
+        "accessibility" => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Accessibility"
+        }
+        "microphone" | "mic" => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
+        }
+        other => return Err(format!("Unknown macOS permission pane: {other}")),
+    };
+    let status = std::process::Command::new("open")
+        .arg(url)
+        .status()
+        .map_err(|err| format!("Could not open System Settings: {err}"))?;
+    if status.success() {
+        Ok(())
+    } else {
+        Err(format!("System Settings returned exit status {status}"))
+    }
+}
+
+/// Phase A3: keep Sidekix's overlay stationary across Spaces and able to float over fullscreen apps
+/// without forcing Space switches, while preserving normal NSWindow click-to-type keyboard input.
+pub fn configure_floating_overlay_window(ns_window: usize) {
+    if ns_window == 0 {
+        return;
+    }
+    unsafe {
+        let win = ns_window as *mut c_void;
+        // CanJoinAllSpaces (1<<0) | Stationary (1<<4) | FullScreenAuxiliary (1<<8)
+        let sel_beh = sel_registerName(c"setCollectionBehavior:".as_ptr());
+        let send_usize: unsafe extern "C" fn(*mut c_void, *mut c_void, usize) =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        send_usize(win, sel_beh, (1 << 0) | (1 << 4) | (1 << 8));
+    }
+}
+
+/// Phase A3: bring a floating Sidekix overlay in front of other apps without activating the app
+/// or stealing keyboard focus from the user's current window. Must run on the main thread.
+pub fn order_front_without_activating(ns_window: usize) {
+    if ns_window == 0 {
+        return;
+    }
+    unsafe {
+        let win = ns_window as *mut c_void;
+        let sel_order = sel_registerName(c"orderFrontRegardless".as_ptr());
+        let send_void: unsafe extern "C" fn(*mut c_void, *mut c_void) =
+            std::mem::transmute(objc_msgSend as unsafe extern "C" fn());
+        send_void(win, sel_order);
+    }
 }
 
 /// Main display backing scale (points -> physical pixels), cached for 1 second.

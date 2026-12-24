@@ -122,7 +122,23 @@ pub fn raise_for_approval(app: &tauri::AppHandle) {
             let _ = SetForegroundWindow(h);
         }
     }
-    let _ = window.set_focus();
+    #[cfg(target_os = "macos")]
+    {
+        // Phase A3: surface approval prompts without stealing focus or jumping Spaces.
+        // Clicking the prompt or composer still activates the window normally for typing.
+        if let Ok(raw) = window.ns_window() {
+            let ptr = raw as usize;
+            let _ = window.run_on_main_thread(move || {
+                crate::macos_win::configure_floating_overlay_window(ptr);
+                crate::macos_win::order_front_without_activating(ptr);
+            });
+        }
+        return;
+    }
+    #[cfg(not(target_os = "macos"))]
+    {
+        let _ = window.set_focus();
+    }
 }
 
 /// Restores `always_on_top(true)` on Sidekix windows that were temporarily lowered during

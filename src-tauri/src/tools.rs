@@ -81,6 +81,8 @@ pub type Pending<'a> = Pin<Box<dyn Future<Output = Decision> + Send + 'a>>;
 /// Where a Grok request reports to: the chat window, or a test.
 pub trait Host: Send + Sync {
     fn text(&self, text: &str) -> Result<(), String>;
+    /// Flush any buffered/held-back streaming text (called on stream finish, tool call, or error).
+    fn flush_text(&self) {}
     fn status(&self, text: &str);
     fn step(&self, label: &str);
     fn sources(&self, sources: Value);
@@ -833,13 +835,28 @@ impl Drop for AskGuard {
 pub struct AppHost {
     pub app: AppHandle,
     pub request_id: u32,
+    sink: crate::chat::StreamingTextSink,
+}
+
+impl AppHost {
+    pub fn new(app: AppHandle, request_id: u32) -> Self {
+        let sink = crate::chat::StreamingTextSink::new(app.clone(), request_id);
+        Self { app, request_id, sink }
+    }
+}
+
+impl Drop for AppHost {
+    fn drop(&mut self) {
+        self.sink.finish();
+    }
 }
 
 impl Host for AppHost {
     fn text(&self, text: &str) -> Result<(), String> {
-        self.app
-            .emit("chat-delta", json!({ "id": self.request_id, "text": text }))
-            .map_err(|err| format!("Could not update the chat window: {err}"))
+        self.sink.push(text)
+    }
+    fn flush_text(&self) {
+        self.sink.finish();
     }
     fn status(&self, text: &str) {
         let _ = self.app.emit("chat-status", json!({ "id": self.request_id, "text": text }));
@@ -850,6 +867,7 @@ impl Host for AppHost {
         let _ = self.app.emit("chat-progress", payload);
     }
     fn step(&self, label: &str) {
+        self.sink.flush_coalesced();
         if let Ok(dir) = self.app.path().app_config_dir() {
             if !load_permissions(&dir).show_steps {
                 return;
@@ -872,6 +890,7 @@ impl Host for AppHost {
         let _ = self.app.emit("tool-preview", json!({ "id": self.request_id, "preview": payload }));
     }
     fn ask(&self, ask: Ask) -> Pending<'_> {
+        self.sink.finish();
         Box::pin(async move {
             let key = NEXT_ASK.fetch_add(1, Ordering::Relaxed);
             let (tx, rx) = tokio::sync::oneshot::channel();
@@ -925,6 +944,55 @@ pub fn answer_permission(key: u64, decision: String) -> bool {
     };
     let sender = PENDING.lock().ok().and_then(|mut pending| pending.remove(&key));
     sender.is_some_and(|tx| tx.send(decision).is_ok())
+}
+
+// ---- Phase A6: Multi-choice question cards ----
+
+static NEXT_QUESTION: AtomicU64 = AtomicU64::new(1);
+static PENDING_QUESTIONS: LazyLock<Mutex<HashMap<u64, tokio::sync::oneshot::Sender<Value>>>> =
+    LazyLock::new(Default::default);
+
+struct QuestionGuard(u64);
+impl Drop for QuestionGuard {
+    fn drop(&mut self) {
+        if let Ok(mut map) = PENDING_QUESTIONS.lock() {
+            map.remove(&self.0);
+        }
+    }
+}
+
+/// Emit a structured multi-choice question card to the chat UI and wait for the user's answer.
+/// Never auto-answers; returns a skipped/timed-out payload if the user skips or 120 s elapse.
+pub async fn ask_user_questions(app: &AppHandle, request_id: u32, payload: Value) -> Value {
+    let key = NEXT_QUESTION.fetch_add(1, Ordering::Relaxed);
+    let (tx, rx) = tokio::sync::oneshot::channel();
+    if let Ok(mut map) = PENDING_QUESTIONS.lock() {
+        map.insert(key, tx);
+    }
+    let _guard = QuestionGuard(key);
+    let target = crate::buddies::approval_target(app, request_id);
+    let _ = app.emit_to(
+        target,
+        "tool-question",
+        json!({ "key": key, "id": request_id, "prompt": payload }),
+    );
+    crate::approval::raise_for_approval(app);
+    let answer = match tokio::time::timeout(std::time::Duration::from_secs(120), rx).await {
+        Ok(Ok(val)) => val,
+        _ => json!({ "skipped": true, "timedOut": true, "answers": [] }),
+    };
+    let _ = app.emit("tool-question-done", json!({ "key": key }));
+    answer
+}
+
+/// Phase A6: user submitted or skipped a multi-choice question card.
+#[tauri::command]
+pub fn answer_question(key: u64, answers: Value) -> bool {
+    let sender = PENDING_QUESTIONS
+        .lock()
+        .ok()
+        .and_then(|mut map| map.remove(&key));
+    sender.is_some_and(|tx| tx.send(answers).is_ok())
 }
 
 /// Sidekix's workspace folder, for the page.

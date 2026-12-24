@@ -6,6 +6,7 @@ import { GrainGlow } from "@/components/GrainGlow";
 import { AmbientBackground, type AmbientShape } from "@/components/AmbientBackground";
 import { listen } from "@tauri-apps/api/event";
 import { panelSize, type ActiveProviderMode, type PanelSize } from "./api";
+import type { AttentionSummary } from "./compactPill";
 import { beginChatDragOrClick } from "./drag";
 import { HugeiconsIcon } from "@hugeicons/react";
 import { Add01Icon, ArrowExpand01Icon, ArrowShrink01Icon, Cancel01Icon, Download04Icon, Settings01Icon } from "@hugeicons/core-free-icons";
@@ -86,6 +87,9 @@ interface ChatPopoverProps {
   /** Compact pill: the user expanded the panel by hand (show the shrink-to-pill button). */
   manualExpanded?: boolean;
   onToggleExpand?: () => void;
+  /** Phase A3: unified attention summary across approvals, questions, and unread replies. */
+  attention?: AttentionSummary;
+  onAttentionClick?: () => void;
   children: ReactNode;
 }
 
@@ -125,6 +129,8 @@ export function ChatPopover({
   compactEmpty = false,
   manualExpanded = false,
   onToggleExpand,
+  attention,
+  onAttentionClick,
   children,
 }: ChatPopoverProps) {
   // Mounted closed first, so the popover has an orb-sized button to unfold from.
@@ -331,6 +337,27 @@ export function ChatPopover({
                   {talkHint ? <GlassPopoverDescription className="talk-hint">{talkHint}</GlassPopoverDescription> : null}
                 </div>
                 <div className="chat-head-btns">
+                  {attention && attention.total > 0 && (
+                    <OrbTip
+                      text={[
+                        attention.pendingApprovals ? `${attention.pendingApprovals} approval${attention.pendingApprovals > 1 ? "s" : ""}` : "",
+                        attention.waitingQuestions ? `${attention.waitingQuestions} question${attention.waitingQuestions > 1 ? "s" : ""}` : "",
+                        attention.unreadReplies ? `${attention.unreadReplies} unread repl${attention.unreadReplies > 1 ? "ies" : "y"}` : "",
+                      ]
+                        .filter(Boolean)
+                        .join(" · ")}
+                    >
+                      <button
+                        type="button"
+                        className="attention-pill orb-plain"
+                        aria-label={`${attention.total} items need attention`}
+                        onClick={onAttentionClick}
+                      >
+                        <span className="attention-dot" aria-hidden="true" />
+                        <span>{attention.total}</span>
+                      </button>
+                    </OrbTip>
+                  )}
                   {onToggleExpand && (compact || manualExpanded) && (
                     <OrbTip text={compact ? "Expand to the full chat" : "Shrink to the small pill"}>
                       <button

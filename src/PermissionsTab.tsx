@@ -124,6 +124,64 @@ function BrowserRules() {
   );
 }
 
+function MacSystemPermissionsSection({ onError }: { onError: (msg: string) => void }) {
+  const [status, setStatus] = useState<{ supported: boolean; accessibility: boolean; screenRecording: boolean } | null>(null);
+
+  async function refresh() {
+    try {
+      const s = await invoke<{ supported: boolean; accessibility: boolean; screenRecording: boolean }>("macos_permission_status");
+      setStatus(s);
+    } catch {
+      setStatus(null);
+    }
+  }
+
+  useEffect(() => {
+    void refresh();
+  }, []);
+
+  if (!status?.supported) return null;
+
+  const grant = (pane: "screen_recording" | "accessibility" | "microphone") => {
+    void invoke("open_macos_permission_pane", { pane }).catch((err: unknown) => onError(errorText(err)));
+  };
+
+  return (
+    <section className="set-card" aria-labelledby="perm-macos">
+      <div className="perm-heading-row">
+        <h3 id="perm-macos" className="perm-heading">macOS System Permissions</h3>
+        <button type="button" onClick={() => void refresh()}>Refresh</button>
+      </div>
+      <p className="set-hint">Open the exact macOS System Settings privacy pane to grant Sidekix access.</p>
+      <div className="set-row">
+        <div className="set-text">
+          <span className="set-label">Screen Recording</span>
+          <p className="set-hint">{status.screenRecording ? "Granted" : "Needed for window analysis & screen snips."}</p>
+        </div>
+        <button type="button" onClick={() => grant("screen_recording")}>
+          {status.screenRecording ? "Open" : "Grant"}
+        </button>
+      </div>
+      <div className="set-row">
+        <div className="set-text">
+          <span className="set-label">Accessibility</span>
+          <p className="set-hint">{status.accessibility ? "Granted" : "Needed for reading UI trees & window control."}</p>
+        </div>
+        <button type="button" onClick={() => grant("accessibility")}>
+          {status.accessibility ? "Open" : "Grant"}
+        </button>
+      </div>
+      <div className="set-row">
+        <div className="set-text">
+          <span className="set-label">Microphone</span>
+          <p className="set-hint">Used for push-to-talk and voice chat.</p>
+        </div>
+        <button type="button" onClick={() => grant("microphone")}>Grant</button>
+      </div>
+    </section>
+  );
+}
+
 export function PermissionsTab() {
   const [view, setView] = useState<PermissionsView | null>(null);
   const [error, setError] = useState("");
@@ -150,6 +208,7 @@ export function PermissionsTab() {
 
   return (
     <div className="perm-tab">
+      <MacSystemPermissionsSection onError={setError} />
       <TaskPermsSection />
       <LearnedAllowsSection />
       <section className="set-card" aria-labelledby="perm-ws">

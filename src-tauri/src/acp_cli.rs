@@ -137,6 +137,7 @@ struct WarmSession {
     last_used: Instant,
     idle_timeout: Duration,
     turns_completed: u64,
+    generation: u64,
 }
 
 impl WarmSession {
@@ -192,6 +193,7 @@ struct PoolEntry {
 pub struct WarmAcpManager {
     pool: TokioMutex<HashMap<PoolKey, PoolEntry>>,
     meta: StdMutex<HashMap<PoolKey, WarmMeta>>,
+    generation: std::sync::atomic::AtomicU64,
 }
 
 impl WarmAcpManager {
@@ -199,7 +201,20 @@ impl WarmAcpManager {
         Self {
             pool: TokioMutex::new(HashMap::new()),
             meta: StdMutex::new(HashMap::new()),
+            generation: std::sync::atomic::AtomicU64::new(1),
         }
+    }
+
+    /// Phase A4: bump the warm-session generation so stale CLI sessions are cleanly recycled
+    /// on the next turn after provider/auth/settings changes.
+    pub fn bump_generation(&self) -> u64 {
+        self.generation
+            .fetch_add(1, std::sync::atomic::Ordering::SeqCst)
+            + 1
+    }
+
+    pub fn current_generation(&self) -> u64 {
+        self.generation.load(std::sync::atomic::Ordering::SeqCst)
     }
 
     fn sync_meta(&self, pool: &HashMap<PoolKey, PoolEntry>) {
@@ -315,15 +330,17 @@ impl WarmAcpManager {
         let idle_timeout = Duration::from_secs(settings.cli_idle_timeout_secs.clamp(30, 86_400));
         let key: PoolKey = (flavor, binary_path.clone(), launch_args.clone(), effort.clone());
 
+        let target_gen = self.current_generation();
         let entry_session = {
             let mut pool = self.pool.lock().await;
-            // Drop dead sessions and sessions of this flavor whose binary/cwd changed.
+            // Drop dead sessions, stale-generation sessions, and sessions whose binary/cwd changed.
             let mut stale = Vec::new();
             for (k, e) in pool.iter() {
                 let mut sess = e.session.lock().await;
                 let dead = !sess.is_alive();
+                let stale_gen = sess.generation != target_gen;
                 let moved = k.0 == flavor && (k != &key || sess.cwd != cwd);
-                if dead || moved {
+                if dead || stale_gen || moved {
                     sess.shutdown().await;
                     stale.push(k.clone());
                 }
@@ -334,9 +351,10 @@ impl WarmAcpManager {
             let was_empty = pool.is_empty();
             if !pool.contains_key(&key) {
                 host.status(&format!("Starting {label} session…"));
-                let spawned =
+                let mut spawned =
                     spawn_and_initialize(flavor, &launch_args, &binary_path, &cwd, idle_timeout, host, &effort)
                         .await?;
+                spawned.generation = target_gen;
                 let meta = WarmMeta {
                     pid: spawned.pid,
                     account_email: None,
@@ -879,6 +897,7 @@ async fn spawn_and_initialize(
         last_used: Instant::now(),
         idle_timeout,
         turns_completed: 0,
+        generation: 1,
     };
 
     match flavor.protocol() {
@@ -1779,9 +1798,149 @@ fn extract_https_url(line: &str) -> Option<String> {
     None
 }
 
-/// Testable routing helper shared with `chat.rs`: runs the subscription CLI turn and,
-/// when eligible and configured, transparently falls back to the API key path.
-pub async fn execute_with_fallback<FApi, FutApi, FNotice>(
+// ---------------------------------------------------------------------------
+// Phase A4: Ordered backup model chain + per-slot cooldowns
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone)]
+struct CooldownEntry {
+    until: Instant,
+    failures: u32,
+    expired_once: bool,
+}
+
+/// Tracks per-slot failover cooldowns with exponential backoff and automatic primary return probes.
+#[derive(Debug, Default)]
+pub struct SlotCooldownTracker {
+    entries: HashMap<String, CooldownEntry>,
+}
+
+impl SlotCooldownTracker {
+    pub fn slot_key(provider: &str, model: &str) -> String {
+        format!(
+            "{}:{}",
+            provider.trim().to_ascii_lowercase(),
+            model.trim().to_ascii_lowercase()
+        )
+    }
+
+    pub fn base_cooldown_for_reason(reason: FallbackReason) -> Duration {
+        match reason {
+            FallbackReason::RateOrQuotaLimited => Duration::from_secs(180),
+            FallbackReason::AuthRequired | FallbackReason::BinaryMissing => Duration::from_secs(300),
+            FallbackReason::ProcessCrashed
+            | FallbackReason::TransportBroken
+            | FallbackReason::StartupTimeout => Duration::from_secs(60),
+        }
+    }
+
+    /// Record a slot failure and return the applied cooldown duration (capped at 15 min).
+    pub fn record_failure(&mut self, key: &str, reason: FallbackReason, now: Instant) -> Duration {
+        let base = Self::base_cooldown_for_reason(reason);
+        let prev_failures = self.entries.get(key).map(|e| e.failures).unwrap_or(0);
+        let failures = prev_failures.saturating_add(1);
+        let shift = (failures.saturating_sub(1)).min(4);
+        let dur = Duration::from_secs((base.as_secs().saturating_mul(1u64 << shift)).min(900));
+        self.entries.insert(
+            key.to_string(),
+            CooldownEntry {
+                until: now + dur,
+                failures,
+                expired_once: false,
+            },
+        );
+        dur
+    }
+
+    pub fn record_success(&mut self, key: &str) {
+        self.entries.remove(key);
+    }
+
+    /// Remaining cooldown duration if the slot is still cooling down at `now`.
+    pub fn remaining(&self, key: &str, now: Instant) -> Option<Duration> {
+        let entry = self.entries.get(key)?;
+        if now < entry.until {
+            Some(entry.until.saturating_duration_since(now))
+        } else {
+            None
+        }
+    }
+
+    /// Order candidate slots from primary + up to 8 backups, skipping slots in active cooldown.
+    /// When primary's cooldown expires and `auto_return_primary` is true, primary is probed first.
+    pub fn select_candidates(
+        &self,
+        primary: crate::settings::BackupModelSlot,
+        backups: &[crate::settings::BackupModelSlot],
+        auto_return_primary: bool,
+        now: Instant,
+    ) -> Vec<crate::settings::BackupModelSlot> {
+        let mut deduped: Vec<crate::settings::BackupModelSlot> = Vec::new();
+        let mut seen = std::collections::HashSet::new();
+
+        let p_key = Self::slot_key(&primary.provider, &primary.model);
+        seen.insert(p_key.clone());
+        deduped.push(primary.clone());
+
+        for slot in backups.iter().take(crate::settings::MAX_BACKUP_MODEL_SLOTS) {
+            if slot.provider.trim().is_empty() {
+                continue;
+            }
+            let k = Self::slot_key(&slot.provider, &slot.model);
+            if seen.insert(k) {
+                deduped.push(slot.clone());
+            }
+        }
+
+        let primary_had_failure = self.entries.contains_key(&p_key);
+        let primary_cooling = self.remaining(&p_key, now).is_some();
+
+        let mut ready: Vec<crate::settings::BackupModelSlot> = Vec::new();
+        let mut cooling: Vec<(Duration, crate::settings::BackupModelSlot)> = Vec::new();
+
+        // Decide whether primary goes first or after ready backups (when auto_return_primary is off).
+        let primary_first = !primary_cooling && (!primary_had_failure || auto_return_primary);
+
+        if primary_first {
+            ready.push(deduped[0].clone());
+        } else if let Some(rem) = self.remaining(&p_key, now) {
+            cooling.push((rem, deduped[0].clone()));
+        }
+
+        for slot in deduped.iter().skip(1) {
+            let k = Self::slot_key(&slot.provider, &slot.model);
+            if let Some(rem) = self.remaining(&k, now) {
+                cooling.push((rem, slot.clone()));
+            } else {
+                ready.push(slot.clone());
+            }
+        }
+
+        if !primary_first && !primary_cooling {
+            ready.push(deduped[0].clone());
+        }
+
+        if !ready.is_empty() {
+            ready
+        } else {
+            // All slots are in cooldown: return the one closest to expiry as last resort.
+            cooling.sort_by_key(|(rem, _)| *rem);
+            cooling.into_iter().take(1).map(|(_, s)| s).collect()
+        }
+    }
+}
+
+static SLOT_COOLDOWNS: LazyLock<StdMutex<SlotCooldownTracker>> =
+    LazyLock::new(|| StdMutex::new(SlotCooldownTracker::default()));
+
+pub fn global_cooldowns() -> &'static StdMutex<SlotCooldownTracker> {
+    &SLOT_COOLDOWNS
+}
+
+/// Phase A4 ordered backup chain runner: tries primary, then up to 8 configured backup slots
+/// (skipping cooled-down slots and probing primary again after cooldown expiry), then falls back
+/// to the legacy xAI API key path when `cli_fallback_to_api` is enabled.
+pub async fn execute_with_chain<FApi, FutApi, FNotice>(
     manager: &Arc<WarmAcpManager>,
     host: &dyn Host,
     settings: &Settings,
@@ -1789,6 +1948,163 @@ pub async fn execute_with_fallback<FApi, FutApi, FNotice>(
     research: bool,
     context: Vec<ContextFile>,
     mut on_fallback: FNotice,
+    mut api_fallback: FApi,
+) -> Result<(), String>
+where
+    FApi: FnMut(Settings, Vec<Outgoing>, Vec<ContextFile>) -> FutApi,
+    FutApi: std::future::Future<Output = Result<(), String>>,
+    FNotice: FnMut(&str),
+{
+    let primary = crate::settings::BackupModelSlot {
+        provider: settings.cli_provider.clone(),
+        model: settings.model.clone(),
+    };
+    let candidates = if settings.backup_models.is_empty() {
+        vec![primary.clone()]
+    } else {
+        let now = Instant::now();
+        SLOT_COOLDOWNS
+            .lock()
+            .map(|t| {
+                t.select_candidates(
+                    primary.clone(),
+                    &settings.backup_models,
+                    settings.backup_auto_return_primary,
+                    now,
+                )
+            })
+            .unwrap_or_else(|_| vec![primary.clone()])
+    };
+
+    let mut last_err: Option<CliError> = None;
+    let primary_key = SlotCooldownTracker::slot_key(&primary.provider, &primary.model);
+
+    for (idx, slot) in candidates.iter().enumerate() {
+        let prov = slot.provider.trim().to_ascii_lowercase();
+        let slot_key = SlotCooldownTracker::slot_key(&prov, &slot.model);
+        let is_primary = idx == 0 && slot_key == primary_key;
+
+        if prov == crate::settings::PROVIDER_API_KEY || prov == "xai" {
+            if settings.api_key.is_empty() {
+                continue;
+            }
+            let mut slot_settings = settings.clone();
+            if !slot.model.trim().is_empty() {
+                slot_settings.model = slot.model.trim().to_string();
+            }
+            if let Some(model_err) = slot_settings.model_error() {
+                return Err(model_err);
+            }
+            let reason = last_err
+                .as_ref()
+                .map(|e| e.short_reason())
+                .unwrap_or_else(|| "primary in cooldown".to_string());
+            if !is_primary {
+                host.log(&format!(
+                    "acp_cli: failover slot #{} -> xAI API ({}) [{}]",
+                    idx, slot_settings.model, reason
+                ));
+                on_fallback(&reason);
+            }
+            match api_fallback(slot_settings, history.clone(), context.clone()).await {
+                Ok(()) => {
+                    if let Ok(mut t) = SLOT_COOLDOWNS.lock() {
+                        t.record_success(&slot_key);
+                    }
+                    return Ok(());
+                }
+                Err(err) => {
+                    if let Ok(mut t) = SLOT_COOLDOWNS.lock() {
+                        let r = classify_failure_text(&err, FallbackReason::TransportBroken);
+                        t.record_failure(&slot_key, r, Instant::now());
+                    }
+                    last_err = Some(CliError::pre_output(FallbackReason::TransportBroken, err));
+                    continue;
+                }
+            }
+        }
+
+        // Subscription CLI flavor slot
+        let mut slot_settings = settings.clone();
+        if ProviderFlavor::from_id(&prov).is_some() {
+            slot_settings.cli_provider = prov.clone();
+        }
+        if !slot.model.trim().is_empty() {
+            slot_settings.model = slot.model.trim().to_string();
+        }
+        if !is_primary {
+            let reason = last_err
+                .as_ref()
+                .map(|e| e.short_reason())
+                .unwrap_or_else(|| "primary in cooldown".to_string());
+            host.log(&format!(
+                "acp_cli: failover slot #{} -> CLI {} [{}]",
+                idx, slot_settings.cli_provider, reason
+            ));
+            on_fallback(&format!("backup: {}", slot_settings.cli_provider));
+        }
+
+        match manager.ask(host, &slot_settings, &history, research, &context).await {
+            Ok(()) => {
+                if let Ok(mut t) = SLOT_COOLDOWNS.lock() {
+                    t.record_success(&slot_key);
+                }
+                return Ok(());
+            }
+            Err(cli_err) => {
+                if !cli_err.eligible_for_fallback() {
+                    return Err(cli_err.message);
+                }
+                if let Some(reason) = cli_err.fallback_reason.clone() {
+                    if let Ok(mut t) = SLOT_COOLDOWNS.lock() {
+                        t.record_failure(&slot_key, reason, Instant::now());
+                    }
+                }
+                last_err = Some(cli_err);
+            }
+        }
+    }
+
+    // Legacy 1-hop fallback if backup_models was empty or all CLI slots failed and API key is available.
+    if let Some(cli_err) = last_err {
+        if cli_err.eligible_for_fallback() {
+            let reason = cli_err.short_reason();
+            let already_tried_api = candidates.iter().any(|s| {
+                let p = s.provider.trim().to_ascii_lowercase();
+                p == crate::settings::PROVIDER_API_KEY || p == "xai"
+            });
+            if !already_tried_api && settings.cli_fallback_to_api && !settings.api_key.is_empty() {
+                if let Some(model_err) = settings.model_error() {
+                    return Err(model_err);
+                }
+                host.log(&format!(
+                    "acp_cli: falling back to xAI API key ({reason}): {}",
+                    cli_err.message
+                ));
+                on_fallback(&reason);
+                return api_fallback(settings.clone(), history, context).await;
+            }
+            if settings.api_key.is_empty() {
+                return Err(format!(
+                    "Grok CLI session unavailable ({reason}) — run `grok login` or add an xAI API key in Settings for automatic fallback."
+                ));
+            }
+        }
+        return Err(cli_err.message);
+    }
+
+    Err("No available model slots.".into())
+}
+
+/// Backward-compatible helper used by existing tests and callers.
+pub async fn execute_with_fallback<FApi, FutApi, FNotice>(
+    manager: &Arc<WarmAcpManager>,
+    host: &dyn Host,
+    settings: &Settings,
+    history: Vec<Outgoing>,
+    research: bool,
+    context: Vec<ContextFile>,
+    on_fallback: FNotice,
     api_fallback: FApi,
 ) -> Result<(), String>
 where
@@ -1796,31 +2112,26 @@ where
     FutApi: std::future::Future<Output = Result<(), String>>,
     FNotice: FnMut(&str),
 {
-    match manager.ask(host, settings, &history, research, &context).await {
-        Ok(()) => Ok(()),
-        Err(cli_err) => {
-            if cli_err.eligible_for_fallback() {
-                let reason = cli_err.short_reason();
-                if settings.cli_fallback_to_api && !settings.api_key.is_empty() {
-                    if let Some(model_err) = settings.model_error() {
-                        return Err(model_err);
-                    }
-                    host.log(&format!(
-                        "acp_cli: falling back to xAI API key ({reason}): {}",
-                        cli_err.message
-                    ));
-                    on_fallback(&reason);
-                    return api_fallback(history, context).await;
-                }
-                if settings.api_key.is_empty() {
-                    return Err(format!(
-                        "Grok CLI session unavailable ({reason}) — run `grok login` or add an xAI API key in Settings for automatic fallback."
-                    ));
+    let mut once = Some(api_fallback);
+    execute_with_chain(
+        manager,
+        host,
+        settings,
+        history,
+        research,
+        context,
+        on_fallback,
+        move |_slot_settings, h, c| {
+            let f = once.take();
+            async move {
+                match f {
+                    Some(cb) => cb(h, c).await,
+                    None => Err("API fallback already attempted.".into()),
                 }
             }
-            Err(cli_err.message)
-        }
-    }
+        },
+    )
+    .await
 }
 
 // ---------------------------------------------------------------------------
@@ -2813,4 +3124,52 @@ for raw in sys.stdin:
         assert!(fell_back.load(Ordering::SeqCst));
     }
 
+
+    #[test]
+    fn cooldown_tracker_orders_chain_skips_cooling_and_probes_primary_after_expiry() {
+        use crate::settings::BackupModelSlot;
+        let mut tracker = SlotCooldownTracker::default();
+        let t0 = Instant::now();
+        let primary = BackupModelSlot { provider: "grok".into(), model: "".into() };
+        let backups = vec![
+            BackupModelSlot { provider: "claude".into(), model: "".into() },
+            BackupModelSlot { provider: "api_key".into(), model: "grok-4.7".into() },
+        ];
+
+        let order0 = tracker.select_candidates(primary.clone(), &backups, true, t0);
+        assert_eq!(order0.len(), 3);
+        assert_eq!(order0[0].provider, "grok");
+        assert_eq!(order0[1].provider, "claude");
+        assert_eq!(order0[2].provider, "api_key");
+
+        let cd = tracker.record_failure(
+            &SlotCooldownTracker::slot_key("grok", ""),
+            FallbackReason::RateOrQuotaLimited,
+            t0,
+        );
+        assert_eq!(cd, Duration::from_secs(180));
+        let order1 = tracker.select_candidates(primary.clone(), &backups, true, t0 + Duration::from_secs(30));
+        assert_eq!(order1.len(), 2);
+        assert_eq!(order1[0].provider, "claude");
+        assert_eq!(order1[1].provider, "api_key");
+
+        let order2 = tracker.select_candidates(primary.clone(), &backups, true, t0 + Duration::from_secs(200));
+        assert_eq!(order2[0].provider, "grok");
+
+        let order3 = tracker.select_candidates(primary.clone(), &backups, false, t0 + Duration::from_secs(200));
+        assert_eq!(order3[0].provider, "claude");
+        assert_eq!(order3.last().unwrap().provider, "grok");
+
+        tracker.record_success(&SlotCooldownTracker::slot_key("grok", ""));
+        assert!(tracker.remaining(&SlotCooldownTracker::slot_key("grok", ""), t0 + Duration::from_secs(10)).is_none());
+    }
+
+    #[test]
+    fn warm_manager_generation_bumps_monotonically() {
+        let mgr = WarmAcpManager::new();
+        assert_eq!(mgr.current_generation(), 1);
+        assert_eq!(mgr.bump_generation(), 2);
+        assert_eq!(mgr.current_generation(), 2);
+        assert_eq!(mgr.bump_generation(), 3);
+    }
 }

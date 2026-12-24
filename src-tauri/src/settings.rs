@@ -246,6 +246,25 @@ pub struct Settings {
     /// v0.9.5: window melding and stacking (Linux: only on X11). On by default.
     #[serde(default = "yes")]
     pub window_meld: bool,
+    /// Phase A4: ordered backup model chain (up to 8 { provider, model } slots) used on failover.
+    #[serde(default)]
+    pub backup_models: Vec<BackupModelSlot>,
+    /// Phase A4: automatically probe the primary model again once its cooldown expires.
+    #[serde(default = "yes")]
+    pub backup_auto_return_primary: bool,
+}
+
+pub const MAX_BACKUP_MODEL_SLOTS: usize = 8;
+
+/// One ordered failover slot in the Phase A4 backup model chain.
+#[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "camelCase")]
+pub struct BackupModelSlot {
+    /// "api_key" | "grok" | "claude" | "codex" | "gemini" | "local" | "custom"
+    pub provider: String,
+    /// Optional model id (used by api_key / local slots; empty = default model).
+    #[serde(default)]
+    pub model: String,
 }
 
 fn default_local_base() -> String {
@@ -326,6 +345,8 @@ impl Default for Settings {
             companion_provider_overrides: std::collections::HashMap::new(),
             cli_reasoning_effort: default_cli_reasoning_effort(),
             window_meld: true,
+            backup_models: Vec::new(),
+            backup_auto_return_primary: true,
         }
     }
 }
@@ -1230,4 +1251,24 @@ mod tests {
 
 fn yes() -> bool {
     true
+}
+
+#[cfg(test)]
+mod phase_a4_tests {
+    use super::*;
+
+    #[test]
+    fn backward_compatible_settings_deserialize_without_backup_models() {
+        let legacy = r#"{"model":"grok-4.7","providerMode":"subscription_cli","subscriptionCliEnabled":true}"#;
+        let parsed: Settings = serde_json::from_str(legacy).expect("legacy settings deserialize");
+        assert!(parsed.backup_models.is_empty());
+        assert!(parsed.backup_auto_return_primary);
+
+        let with_backups = r#"{"backupModels":[{"provider":"claude","model":""},{"provider":"api_key","model":"grok-4.7"}],"backupAutoReturnPrimary":false}"#;
+        let parsed2: Settings = serde_json::from_str(with_backups).expect("backup settings deserialize");
+        assert_eq!(parsed2.backup_models.len(), 2);
+        assert_eq!(parsed2.backup_models[0].provider, "claude");
+        assert_eq!(parsed2.backup_models[1].model, "grok-4.7");
+        assert!(!parsed2.backup_auto_return_primary);
+    }
 }

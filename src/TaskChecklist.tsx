@@ -85,6 +85,14 @@ function StepIcon({ status }: { status: "active" | "done" | "error" | string }) 
   );
 }
 
+export function formatThinkingElapsed(ms: number): string {
+  const totalSec = Math.max(0, Math.floor(ms / 1000));
+  if (totalSec < 60) return `${totalSec}s`;
+  const mins = Math.floor(totalSec / 60);
+  const secs = totalSec % 60;
+  return `${mins}m ${secs < 10 ? "0" : ""}${secs}s`;
+}
+
 export function TaskChecklist({ job, onStop }: TaskChecklistProps) {
   const running = !job.finished;
   const [now, setNow] = useState(Date.now());
@@ -97,6 +105,9 @@ export function TaskChecklist({ job, onStop }: TaskChecklistProps) {
   }, [running]);
 
   if (job.steps.length === 0) return null;
+  const firstStart = job.steps[0]?.startedAt ?? now;
+  const totalElapsedMs = Math.max(0, now - firstStart);
+  const showThinkingElapsed = running && totalElapsedMs >= 5000;
   return (
     <motion.section
       className="tasklist"
@@ -141,9 +152,16 @@ export function TaskChecklist({ job, onStop }: TaskChecklistProps) {
         </AnimatePresence>
       </ol>
       {running ? (
-        <button type="button" className="task-stop orb-plain" onClick={onStop}>
-          Stop
-        </button>
+        <div className="task-footer-row">
+          {showThinkingElapsed && (
+            <span className="thinking-elapsed" aria-label="Elapsed thinking time">
+              {formatThinkingElapsed(totalElapsedMs)}
+            </span>
+          )}
+          <button type="button" className="task-stop orb-plain" onClick={onStop}>
+            Stop
+          </button>
+        </div>
       ) : job.stopped ? (
         <p className="task-note">Stopped.</p>
       ) : null}

@@ -8,7 +8,14 @@ import { GlassPopoverClose } from "@/components/liquid-glass/glass-popover";
 import { toast } from "@/components/liquid-glass/glass-toast";
 import type { ChatMessage, LivePreviewPayload, SourceLink } from "./api";
 import { LivePreviewCard } from "./components/LivePreviewCard";
-import { TaskChecklist } from "./TaskChecklist";
+import { TaskChecklist, formatThinkingElapsed } from "./TaskChecklist";
+import {
+  QuestionCard,
+  formatQuestionAnswersText,
+  parseInlineQuestions,
+  type ActiveQuestionPrompt,
+  type QuestionAnswerItem,
+} from "./QuestionCard";
 import { CodeBlock, CopyButton, textOf } from "./CodeBlock";
 import { Composer } from "./Composer";
 import { BlurFade } from "@/components/magicui/blur-fade";
@@ -100,6 +107,12 @@ interface ChatPanelProps {
   onSaveReply: (content: string) => void;
   /** Compact pill: hide the empty "Ask Grok anything" hero and quick buttons. */
   hideEmpty?: boolean;
+  /** Phase A6: active question prompts from the agent/runtime. */
+  questions?: ActiveQuestionPrompt[];
+  onAnswerQuestion?: (key: number, answers: QuestionAnswerItem[]) => void;
+  onSkipQuestion?: (key: number) => void;
+  /** Phase A6: submit an inline question card answer as the next chat turn. */
+  onSendInlineQuestionAnswer?: (text: string) => void;
 }
 
 
@@ -134,9 +147,36 @@ export function ChatPanel({
   onSavePreview,
   onSaveReply,
   hideEmpty = false,
+  questions = [],
+  onAnswerQuestion,
+  onSkipQuestion,
+  onSendInlineQuestionAnswer,
 }: ChatPanelProps) {
   const threadRef = useRef<HTMLOListElement>(null);
   const [zoom, setZoom] = useState<{ src: string; title: string } | null>(null);
+  const [moreOpenIdx, setMoreOpenIdx] = useState<number | null>(null);
+  const [dismissedInline, setDismissedInline] = useState<Record<number, boolean>>({});
+  const [busyStartedAt, setBusyStartedAt] = useState<number | null>(null);
+  const [tickNow, setTickNow] = useState(Date.now());
+
+  useEffect(() => {
+    if (busy) {
+      setBusyStartedAt((prev) => prev ?? Date.now());
+      const timer = window.setInterval(() => setTickNow(Date.now()), 500);
+      return () => window.clearInterval(timer);
+    }
+    setBusyStartedAt(null);
+  }, [busy]);
+
+  const busyElapsedMs = busyStartedAt ? Math.max(0, tickNow - busyStartedAt) : 0;
+  const showStandaloneElapsed = busy && (!job || job.steps.length === 0) && busyElapsedMs >= 5000;
+
+  function quoteIntoComposer(text: string) {
+    const snippet = text.trim().replace(/\s+/g, " ").slice(0, 140);
+    const quote = `> ${snippet}${text.trim().length > 140 ? "…" : ""}\n\n`;
+    onDraft(draft ? `${quote}${draft}` : quote);
+    window.setTimeout(() => document.getElementById("composer")?.focus(), 20);
+  }
 
   const canSend = !busy && (draft.trim().length > 0 || !!attachment);
   const working = !!job && !job.finished;
@@ -155,6 +195,12 @@ export function ChatPanel({
   return (
     <>
       {job && <TaskChecklist job={job} onStop={onStop} />}
+      {showStandaloneElapsed && (
+        <div className="thinking-activity-row" aria-live="polite">
+          <span className="thinking-activity-label">Thinking…</span>
+          <span className="thinking-elapsed">{formatThinkingElapsed(busyElapsedMs)}</span>
+        </div>
+      )}
       <TaskPermsPill />
       <ol className="thread" ref={threadRef} aria-label="Conversation">
         {messages.length === 0 && !working && !hideEmpty && (
@@ -272,10 +318,77 @@ export function ChatPanel({
             ) : (
               <p className="bubble">{message.content}</p>
             )}
-            {message.role === "assistant" && !message.pending && message.content.trim() && (
-              <div className="reply-actions">
-                <CopyButton text={message.content} label="Copy reply" />
-                {message.content.length >= LONG_ANSWER && (
+            {message.role === "assistant" && !message.pending && !dismissedInline[index] && (() => {
+              const inlineQ = parseInlineQuestions(message.content);
+              if (!inlineQ) return null;
+              return (
+                <QuestionCard
+                  prompt={inlineQ}
+                  compact={hideEmpty}
+                  onSubmit={(answers) => {
+                    setDismissedInline((prev) => ({ ...prev, [index]: true }));
+                    const formatted = formatQuestionAnswersText(inlineQ, answers);
+                    if (onSendInlineQuestionAnswer) onSendInlineQuestionAnswer(formatted);
+                  }}
+                  onSkipAll={() => setDismissedInline((prev) => ({ ...prev, [index]: true }))}
+                />
+              );
+            })()}
+            {!message.pending && message.content.trim() && (
+              <div className="reply-actions msg-actions-hover">
+                <CopyButton text={message.content} label="Copy message" />
+                <button
+                  type="button"
+                  className="msg-act-btn orb-plain"
+                  title="Reply / quote into composer"
+                  aria-label="Reply to message"
+                  onClick={() => quoteIntoComposer(message.content)}
+                >
+                  Reply
+                </button>
+                {message.role === "assistant" && (
+                  <div className="msg-more-wrap">
+                    <button
+                      type="button"
+                      className="msg-act-btn orb-plain"
+                      title="More actions"
+                      aria-label="More message actions"
+                      aria-expanded={moreOpenIdx === index}
+                      onClick={() => setMoreOpenIdx((cur) => (cur === index ? null : index))}
+                    >
+                      ···
+                    </button>
+                    {moreOpenIdx === index && (
+                      <div className="msg-more-menu" role="menu">
+                        <button
+                          type="button"
+                          className="orb-plain msg-more-item"
+                          role="menuitem"
+                          onClick={() => {
+                            onSaveReply(message.content);
+                            setMoreOpenIdx(null);
+                          }}
+                        >
+                          <HugeiconsIcon icon={FileExportIcon} size={13} />
+                          Save as .md
+                        </button>
+                        <button
+                          type="button"
+                          className="orb-plain msg-more-item"
+                          role="menuitem"
+                          onClick={() => {
+                            void navigator.clipboard?.writeText(message.content);
+                            toast("Copied");
+                            setMoreOpenIdx(null);
+                          }}
+                        >
+                          Copy raw text
+                        </button>
+                      </div>
+                    )}
+                  </div>
+                )}
+                {message.role === "assistant" && message.content.length >= LONG_ANSWER && (
                   <button
                     type="button"
                     className="copy-btn orb-plain"
@@ -301,6 +414,15 @@ export function ChatPanel({
           </button>
         </div>
       )}
+      {questions.map((q) => (
+        <QuestionCard
+          key={q.key}
+          prompt={q.prompt}
+          compact={hideEmpty}
+          onSubmit={(answers) => onAnswerQuestion?.(q.key, answers)}
+          onSkipAll={() => onSkipQuestion?.(q.key)}
+        />
+      ))}
       <PermissionCards asks={permissions} onAnswer={onPermission} onAnswerAll={onPermissionAll} />
       <DocTray key={trayKey} tray={tray} actions={trayActions} />
       <Composer

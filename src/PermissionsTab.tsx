@@ -142,7 +142,7 @@ function MacSystemPermissionsSection({ onError }: { onError: (msg: string) => vo
 
   if (!status?.supported) return null;
 
-  const grant = (pane: "screen_recording" | "accessibility" | "microphone") => {
+  const grant = (pane: "screen_recording" | "accessibility" | "microphone" | "app_management") => {
     void invoke("open_macos_permission_pane", { pane }).catch((err: unknown) => onError(errorText(err)));
   };
 
@@ -155,8 +155,8 @@ function MacSystemPermissionsSection({ onError }: { onError: (msg: string) => vo
       <p className="set-hint">Open the exact macOS System Settings privacy pane to grant Sidekix access.</p>
       <div className="set-row">
         <div className="set-text">
-          <span className="set-label">Screen Recording</span>
-          <p className="set-hint">{status.screenRecording ? "Granted" : "Needed for window analysis & screen snips."}</p>
+          <span className="set-label">Screen &amp; System Audio Recording</span>
+          <p className="set-hint">{status.screenRecording ? "Granted" : "Needed for window analysis & screen snips."} System Audio Recording is in this same pane.</p>
         </div>
         <button type="button" onClick={() => grant("screen_recording")}>
           {status.screenRecording ? "Open" : "Grant"}
@@ -164,7 +164,7 @@ function MacSystemPermissionsSection({ onError }: { onError: (msg: string) => vo
       </div>
       <div className="set-row">
         <div className="set-text">
-          <span className="set-label">Accessibility</span>
+          <span className="set-label">Accessibility (Device Control and Data Access on macOS 27)</span>
           <p className="set-hint">{status.accessibility ? "Granted" : "Needed for reading UI trees & window control."}</p>
         </div>
         <button type="button" onClick={() => grant("accessibility")}>
@@ -177,6 +177,13 @@ function MacSystemPermissionsSection({ onError }: { onError: (msg: string) => vo
           <p className="set-hint">Used for push-to-talk and voice chat.</p>
         </div>
         <button type="button" onClick={() => grant("microphone")}>Grant</button>
+      </div>
+      <div className="set-row">
+        <div className="set-text">
+          <span className="set-label">App Management</span>
+          <p className="set-hint">Let Sidekix update or modify other apps. macOS can't report this one, so check it in System Settings.</p>
+        </div>
+        <button type="button" onClick={() => grant("app_management")}>Open Settings</button>
       </div>
     </section>
   );

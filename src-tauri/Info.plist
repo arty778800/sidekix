@@ -9,5 +9,7 @@
   <string>Sidekix captures a window or an area of your screen only when you ask it to, so Grok can see what you are asking about.</string>
   <key>NSAppleEventsUsageDescription</key>
   <string>Sidekix opens apps and links for you when you ask it to.</string>
+  <key>NSAppBundlesUsageDescription</key>
+  <string>Sidekix updates or modifies other apps only when you ask it to.</string>
 </dict>
 </plist>

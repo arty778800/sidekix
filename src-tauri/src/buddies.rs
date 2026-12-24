@@ -207,6 +207,10 @@ fn slot_position(app: &AppHandle, area: &CrewArea, size: (f64, f64)) -> (i32, i3
 }
 
 fn spawn_one(app: &AppHandle, skin: &str) -> Result<(), String> {
+    spawn_one_returning_id(app, skin).map(|_| ())
+}
+
+fn spawn_one_returning_id(app: &AppHandle, skin: &str) -> Result<String, String> {
     let area = crew_area(app)?;
     if list().len() >= MAX_BUDDIES {
         return Err("The desktop crew is full.".into());
@@ -249,7 +253,7 @@ fn spawn_one(app: &AppHandle, skin: &str) -> Result<(), String> {
     }
     // Showing can move a fresh window onto its monitor; make sure it is fully on screen.
     clamp_buddy_on_screen(app, &window);
-    Ok(())
+    Ok(label)
 }
 
 fn clean_skin(skin: &str) -> String {
@@ -1197,6 +1201,59 @@ pub fn forget_mode(label: &str) {
 
 /// Settings > Desktop crew: open this companion's own chat inside its own window, the same
 /// way clicking the main companion opens the main chat.
+static PENDING_HANDOFF: std::sync::LazyLock<Mutex<std::collections::HashMap<String, String>>> =
+    std::sync::LazyLock::new(|| Mutex::new(std::collections::HashMap::new()));
+
+/// Spawn a new desktop sidekick for a Web-linked CDP handoff and return (buddy_id, chat_label).
+pub async fn spawn_for_handoff(
+    app: &AppHandle,
+    preferred_skin: Option<&str>,
+) -> Result<(String, String), String> {
+    let skin = match preferred_skin.map(str::trim).filter(|s| !s.is_empty()) {
+        Some(s) => clean_skin(s),
+        None => {
+            let main_skin = crate::settings::load(app)
+                .map(|s| s.skin)
+                .unwrap_or_else(|_| crate::settings::DEFAULT_SKIN.into());
+            let mut candidate = next_crew_skin(&main_skin, &list());
+            // Both "inok-coral" and "grok-bot" display as "Grok" on the Dynamic Island;
+            // pick a distinct companion skin so spawned Web-linked sidekicks are visually distinct.
+            if main_skin == "inok-coral" && candidate == "grok-bot" {
+                let mut augmented = list();
+                augmented.push(BuddyInfo {
+                    id: "__reserve_grok".into(),
+                    skin: "grok-bot".into(),
+                });
+                candidate = next_crew_skin(&main_skin, &augmented);
+            }
+            candidate
+        }
+    };
+    let label = spawn_one_returning_id(app, &skin)?;
+    changed(app);
+    Ok((label.clone(), label))
+}
+
+/// Queue and emit an autonomous handoff prompt to a sidekick window (race-free on fresh spawn).
+pub fn deliver_handoff_prompt(
+    app: &AppHandle,
+    target_label: &str,
+    mission_prompt: &str,
+) -> Result<(), String> {
+    if let Ok(mut q) = PENDING_HANDOFF.lock() {
+        q.insert(target_label.to_string(), mission_prompt.to_string());
+    }
+    let _ = app.emit_to(target_label, "instant-handoff-prompt", mission_prompt.to_string());
+    Ok(())
+}
+
+/// Consume any queued handoff mission prompt for the calling window (called on mount & on event).
+#[tauri::command]
+pub fn buddy_take_handoff(window: WebviewWindow) -> Option<String> {
+    let label = window.label().to_string();
+    PENDING_HANDOFF.lock().ok().and_then(|mut q| q.remove(&label))
+}
+
 #[tauri::command]
 pub fn buddy_request_chat(app: AppHandle, id: String) -> Result<(), String> {
     if !is_buddy(&id) || app.get_webview_window(&id).is_none() {

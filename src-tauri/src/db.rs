@@ -11,7 +11,7 @@ use std::sync::{Mutex, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 use tauri::{AppHandle, Manager};
 
-pub const CURRENT_SCHEMA_VERSION: i64 = 2;
+pub const CURRENT_SCHEMA_VERSION: i64 = 4;
 
 #[derive(Debug, Clone, Default, Serialize)]
 #[serde(rename_all = "camelCase")]
@@ -221,6 +221,25 @@ fn apply_migrations(conn: &mut Connection) -> Result<(), String> {
             params![2i64, now_ms()],
         )
         .map_err(|e| format!("Could not record schema_version v2: {e}"))?;
+    }
+
+    if current < 3 {
+        crate::instant_actions::ensure_recipe_pack_tables(conn)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (?1, ?2)",
+            params![3i64, now_ms()],
+        )
+        .map_err(|e| format!("Could not record schema_version v3: {e}"))?;
+    }
+
+    if current < 4 {
+        crate::instant_actions::ensure_recipe_pack_tables(conn)?;
+        crate::instant_actions::ensure_recipe_pack_v4_columns(conn)?;
+        conn.execute(
+            "INSERT OR IGNORE INTO schema_version(version, applied_at) VALUES (?1, ?2)",
+            params![4i64, now_ms()],
+        )
+        .map_err(|e| format!("Could not record schema_version v4: {e}"))?;
     }
 
     Ok(())

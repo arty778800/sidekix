@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import { startClickThroughReporter } from "./clickThrough";
 import { getCurrentWebview } from "@tauri-apps/api/webview";
 import {
   BUDDY_ID,
@@ -28,6 +29,7 @@ import {
   getMedia,
   getSettings,
   loadTabs,
+  buddyTakeHandoff,
   instantActionsTryRun,
   type ChatInstantHit,
   mediaControl,
@@ -181,6 +183,7 @@ function talkHintFor(settings: Settings): string {
 }
 
 export default function App() {
+  useEffect(() => startClickThroughReporter(), []);
   const [mode, setMode] = useState<Mode>("orb");
   const [settingsOpen, setSettingsOpen] = useState(false);
   const [messages, setMessages] = useState<UiMessage[]>([]);
@@ -1026,7 +1029,7 @@ export default function App() {
     text: string,
     image?: string | null,
     extra?: { apiContent: string; shotTitle: string; ctxId?: string },
-    opts?: { noResearch?: boolean; onSubmitted?: () => void },
+    opts?: { noResearch?: boolean; onSubmitted?: () => void; skipInstant?: boolean },
   ) {
     const picture = image ?? null;
     const content = text.trim() || (picture ? "What do you see in this image?" : "");
@@ -1038,7 +1041,7 @@ export default function App() {
     // Instant Actions (SQLite) run before the built-in phrase registry, so "open google" counts as
   // an Instant Action hit and "open a new tab" opens a Chrome tab instead of a Sidekix chat tab.
   // "open sidekix chrome" stays routed to the backend CDP launcher.
-  if (!picture && !extra && !chainRef.current.length && !docsRef.current.length && !/sidekix\s+chrome/i.test(content)) {
+  if (!opts?.skipInstant && !picture && !extra && !chainRef.current.length && !docsRef.current.length && !/sidekix\s+chrome/i.test(content)) {
     try {
       const run = await instantActionsTryRun(content);
       if (run.executed) {
@@ -1858,6 +1861,24 @@ export default function App() {
       }
       pttFoldedBefore.current = false;
       void sendRef.current(event.payload, null, undefined, { onSubmitted: collapseAfterSend });
+    }, here));
+    // Web-linked CDP Instant Action handoff: open this sidekick's chat and run its mission prompt.
+    const runHandoffPrompt = (prompt: string) => {
+      const clean = prompt.trim();
+      if (!clean) return;
+      void shotRef.current.show("chat").then(() =>
+        sendRef.current(clean, null, undefined, { skipInstant: true })
+      );
+    };
+    void buddyTakeHandoff().then((queued) => {
+      if (queued) runHandoffPrompt(queued);
+    }).catch(() => undefined);
+    track(listen<string>("instant-handoff-prompt", (event) => {
+      void buddyTakeHandoff().then((queued) => {
+        runHandoffPrompt(queued ?? event.payload ?? "");
+      }).catch(() => {
+        runHandoffPrompt(event.payload ?? "");
+      });
     }, here));
     // v0.8.6: global palette hotkey (Rust shows the window first) and extra bound abilities.
     track(

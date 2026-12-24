@@ -16,6 +16,25 @@ import {
   type IslandSnapshot,
 } from "./api";
 
+// Pre-baked character stills (same art as Settings > Companion), bundled by Vite so the
+// Dynamic Island shows each buddy's real character instead of a generic shape.
+const islandPreviewFiles = import.meta.glob("./assets/previews/*.png", {
+  eager: true,
+  query: "?url",
+  import: "default",
+}) as Record<string, string>;
+const ISLAND_PREVIEWS = new Map<string, string>();
+for (const [path, url] of Object.entries(islandPreviewFiles)) {
+  const name = path.split("/").pop()?.replace(/\.png$/, "");
+  if (name) ISLAND_PREVIEWS.set(name, url);
+}
+
+function islandCharacterStill(skin: string): string | undefined {
+  const s = skin.trim().toLowerCase();
+  if (s === "visi") return ISLAND_PREVIEWS.get("visi__visitor");
+  return ISLAND_PREVIEWS.get(s);
+}
+
 const DEFAULT_CANVAS_WIDTH = 560;
 const DEFAULT_CANVAS_HEIGHT = 340;
 
@@ -181,7 +200,7 @@ function skinShapeKind(skin: string): "cube" | "fluffy" | "pill" | "cat" | "blob
   const s = skin.toLowerCase();
   if (s.startsWith("cat-")) return "cat";
   if (s.startsWith("inok")) return "cube";
-  if (s.includes("fluffy")) return "fluffy";
+  if (s.includes("fluffy") || s === "tama") return "fluffy";
   if (s.startsWith("grok")) return "pill";
   return "blob";
 }
@@ -232,6 +251,7 @@ function IslandBuddyAvatar({
   cursorY = 0,
   blinking = false,
 }: IslandBuddyAvatarProps) {
+  const still = islandCharacterStill(skin);
   const shape = skinShapeKind(skin);
   const isCat = shape === "cat";
   const isTabbyCat = isCat && skin.toLowerCase().includes("tabby");
@@ -265,6 +285,17 @@ function IslandBuddyAvatar({
       {phase === "waiting_approval" && <span className="island-avatar-ring is-approval" />}
       {phase === "question" && <span className="island-avatar-ring is-question" />}
 
+      {still ? (
+        <img
+          className="island-avatar-svg island-avatar-still"
+          src={still}
+          alt=""
+          draggable={false}
+          width={px}
+          height={px}
+          style={{ width: px, height: px, objectFit: "contain", display: "block" }}
+        />
+      ) : (
       <svg className="island-avatar-svg" viewBox="0 0 32 32" width={px} height={px}>
         <defs>
           <linearGradient id={`gloss-${size}-${skin}`} x1="0" y1="0" x2="0" y2="1">
@@ -392,6 +423,7 @@ function IslandBuddyAvatar({
           />
         )}
       </svg>
+      )}
     </span>
   );
 }

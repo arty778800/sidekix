@@ -4,10 +4,12 @@ import OrbSwitch from "@/components/orb/OrbSwitch";
 import {
   errorText,
   instantActionsDelete,
+  instantActionsDeleteAppPack,
   instantActionsDiscoverApps,
+  instantActionsGenerateAppPack,
   instantActionsInstallRecipe,
   instantActionsList,
-  instantActionsRecipes,
+  instantActionsRecipePacks,
   instantActionsSetEnabled,
   instantActionsSetTier,
   instantActionsStats,
@@ -20,6 +22,7 @@ import {
   type InstantActionStats,
   type InstantPermissionTier,
   type InstantRecipe,
+  type InstantRecipePack,
   type InstantTargetType,
 } from "../api";
 
@@ -38,6 +41,8 @@ const TARGET_TYPES: { id: InstantTargetType; label: string; placeholder: string 
   { id: "applescript", label: "AppleScript", placeholder: "tell application \"Safari\" to activate" },
   { id: "browser_js", label: "Chrome JS snippet", placeholder: "document.querySelector('video')?.pause()" },
   { id: "hotkey", label: "Hotkey", placeholder: "cmd+t" },
+  { id: "cdp_steps", label: "CDP Macro", placeholder: '{"startUrl":"https://lichess.org/storm","steps":[{"op":"click","text":"Start","optional":true}]}' },
+  { id: "cdp_handoff", label: "CDP + Sidekick", placeholder: '{"url":"https://lichess.org/#ai","missionPrompt":"Play chess via web_look and web_click","goalSummary":"Auto-Play Chess"}' },
   { id: "command", label: "Command (Ask first)", placeholder: "echo hello" },
 ];
 
@@ -76,11 +81,58 @@ const EMPTY_FORM: FormState = {
   enabled: true,
 };
 
+function categoryBadgeLabel(category: string, appKind: string): string {
+  switch (category) {
+    case "game":
+      return "Auto · Game";
+    case "media":
+      return "Auto · Media";
+    case "productivity":
+      return "Auto · Productivity";
+    case "social":
+      return "Auto · Social";
+    case "dev_tool":
+      return "Auto · Dev Tool";
+    case "web_app":
+      return "Auto · Chrome Web App";
+    case "native_app":
+      return "Auto · Mac App";
+    default:
+      return appKind === "web_app" ? "Auto · Chrome Web App" : "Auto · Mac App";
+  }
+}
+
+function originBadgeLabel(origin?: string, requiresAuth?: boolean): string | null {
+  if (requiresAuth || origin === "api_hint") return "API · Needs Token";
+  switch (origin) {
+    case "manifest":
+      return "Manifest";
+    case "search_form":
+      return "Search";
+    case "page_link":
+      return "Link";
+    case "playbook":
+      return "Playbook";
+    case "media":
+      return "Media";
+    case "volume":
+      return "Volume";
+    case "cdp_macro":
+      return "CDP Macro";
+    case "cdp_handoff":
+      return "CDP + Sidekick";
+    case "fallback":
+      return "Fallback";
+    default:
+      return null;
+  }
+}
+
 export function InstantActionsSettings() {
   const [actions, setActions] = useState<InstantAction[]>([]);
   const [stats, setStats] = useState<InstantActionStats | null>(null);
   const [apps, setApps] = useState<DiscoveredApp[]>([]);
-  const [recipes, setRecipes] = useState<InstantRecipe[]>([]);
+  const [recipePacks, setRecipePacks] = useState<InstantRecipePack[]>([]);
   const [loading, setLoading] = useState(true);
   const [error, setError] = useState("");
   const [notice, setNotice] = useState("");
@@ -102,16 +154,16 @@ export function InstantActionsSettings() {
 
   async function refreshAll() {
     try {
-      const [list, st, disc, recs] = await Promise.all([
+      const [list, st, disc, packs] = await Promise.all([
         instantActionsList(),
         instantActionsStats(),
         instantActionsDiscoverApps(),
-        instantActionsRecipes(),
+        instantActionsRecipePacks(),
       ]);
       setActions(list);
       setStats(st);
       setApps(disc);
-      setRecipes(recs);
+      setRecipePacks(packs);
       setError("");
     } catch (err) {
       setError(errorText(err));
@@ -204,15 +256,10 @@ export function InstantActionsSettings() {
     return showAllApps ? list : list.slice(0, 14);
   }, [apps, appSearch, showAllApps]);
 
-  const recipePacks = useMemo(() => {
-    const map = new Map<string, { pack: string; title: string; items: InstantRecipe[] }>();
-    for (const r of recipes) {
-      const entry = map.get(r.pack) ?? { pack: r.pack, title: r.packTitle, items: [] };
-      entry.items.push(r);
-      map.set(r.pack, entry);
-    }
-    return Array.from(map.values());
-  }, [recipes]);
+  const existingPackAppNames = useMemo(
+    () => new Set(recipePacks.map((p) => p.appName.toLowerCase())),
+    [recipePacks],
+  );
 
   function openNewForm() {
     setForm(EMPTY_FORM);
@@ -337,7 +384,58 @@ export function InstantActionsSettings() {
         enabled: true,
         source: "user",
       });
-      flashNotice("Added instant launch for " + app.name + ".");
+      const pack = await instantActionsGenerateAppPack(app.name, app.path, app.kind);
+      flashNotice(
+        "⚡ Added Open " +
+          app.name +
+          " + generated " +
+          app.name +
+          " recipe pack (" +
+          pack.recipes.length +
+          " actions).",
+      );
+      await refreshAll();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function onGeneratePackOnly(app: DiscoveredApp) {
+    setBusyId("genpack:" + app.name);
+    try {
+      const pack = await instantActionsGenerateAppPack(app.name, app.path, app.kind);
+      flashNotice(
+        "Generated " + app.name + " recipe pack (" + pack.recipes.length + " actions).",
+      );
+      await refreshAll();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function onRefreshPack(pack: InstantRecipePack) {
+    setBusyId("refresh:" + pack.packId);
+    try {
+      const kind = pack.appKind === "web_app" ? "web_app" : "native_app";
+      await instantActionsGenerateAppPack(pack.appName, pack.appPath ?? null, kind);
+      flashNotice("Refreshed " + pack.title + " recipe pack.");
+      await refreshAll();
+    } catch (err) {
+      setError(errorText(err));
+    } finally {
+      setBusyId(null);
+    }
+  }
+
+  async function onDeletePack(pack: InstantRecipePack) {
+    setBusyId("delpack:" + pack.packId);
+    try {
+      await instantActionsDeleteAppPack(pack.packId);
+      flashNotice("Removed " + pack.title + " recipe pack.");
       await refreshAll();
     } catch (err) {
       setError(errorText(err));
@@ -360,7 +458,7 @@ export function InstantActionsSettings() {
   }
 
   async function onInstallPack(items: InstantRecipe[], packTitle: string) {
-    const missing = items.filter((r) => !r.installed);
+    const missing = items.filter((r) => !r.installed && !r.requiresAuth);
     if (missing.length === 0) return;
     setBusyId("pack:" + packTitle);
     try {
@@ -705,35 +803,109 @@ export function InstantActionsSettings() {
         </p>
         <div className="instant-packs-grid">
           {recipePacks.map((pack) => {
-            const missingCount = pack.items.filter((r) => !r.installed).length;
+            const missingCount = pack.recipes.filter((r) => !r.installed && !r.requiresAuth).length;
             return (
-              <div key={pack.pack} className="instant-pack-card">
+              <div key={pack.packId} className="instant-pack-card">
                 <div className="instant-pack-head">
-                  <strong>{pack.title}</strong>
-                  <button
-                    type="button"
-                    className="instant-pill"
-                    disabled={missingCount === 0 || busyId === "pack:" + pack.title}
-                    onClick={() => void onInstallPack(pack.items, pack.title)}
-                  >
-                    {missingCount === 0 ? "✓ All added" : "Add all (" + missingCount + ")"}
-                  </button>
+                  <div className="instant-pack-title-wrap">
+                    <strong title={pack.title}>{pack.title}</strong>
+                    {!pack.isBuiltin && (
+                      <span className="instant-pack-cat-badge">
+                        {categoryBadgeLabel(pack.category, pack.appKind)}
+                      </span>
+                    )}
+                    {!pack.isBuiltin && pack.probeSummary && (
+                      <span className="instant-pack-probe-badge" title={pack.probeSummary}>
+                        {pack.probeSummary}
+                      </span>
+                    )}
+                  </div>
+                  <div className="instant-pack-actions">
+                    <button
+                      type="button"
+                      className="instant-pill"
+                      disabled={missingCount === 0 || busyId === "pack:" + pack.title}
+                      onClick={() => void onInstallPack(pack.recipes, pack.title)}
+                    >
+                      {missingCount === 0 ? "✓ All added" : "Add all (" + missingCount + ")"}
+                    </button>
+                    {!pack.isBuiltin && (
+                      <>
+                        <button
+                          type="button"
+                          className="instant-pack-icon-btn"
+                          title={"Refresh " + pack.title + " recipe pack"}
+                          disabled={busyId === "refresh:" + pack.packId}
+                          onClick={() => void onRefreshPack(pack)}
+                        >
+                          {busyId === "refresh:" + pack.packId ? "Probing…" : "↻ Refresh"}
+                        </button>
+                        <button
+                          type="button"
+                          className="instant-pack-icon-btn is-danger"
+                          title={"Remove " + pack.title + " recipe pack (keeps enabled actions)"}
+                          disabled={busyId === "delpack:" + pack.packId}
+                          onClick={() => void onDeletePack(pack)}
+                        >
+                          Remove
+                        </button>
+                      </>
+                    )}
+                  </div>
                 </div>
                 <ul className="instant-recipe-list">
-                  {pack.items.map((r) => (
+                  {pack.recipes.map((r) => (
                     <li key={r.id} className="instant-recipe-row">
                       <div className="instant-recipe-info">
-                        <span className="instant-recipe-title">{r.title}</span>
+                        <span className="instant-recipe-title">
+                          {r.title}
+                          {!pack.isBuiltin && originBadgeLabel(r.origin, r.requiresAuth) && (
+                            <span
+                              className={
+                                "instant-recipe-origin-tag" +
+                                (r.requiresAuth
+                                  ? " is-auth"
+                                  : r.origin === "cdp_macro" || r.origin === "cdp_handoff"
+                                    ? " is-cdp"
+                                    : "")
+                              }
+                            >
+                              {originBadgeLabel(r.origin, r.requiresAuth)}
+                            </span>
+                          )}
+                          {r.permissionTier === "ask_first" && (
+                            <span className="instant-recipe-tier-tag">Ask first</span>
+                          )}
+                        </span>
                         <span className="instant-recipe-trig">{r.triggers[0]}</span>
+                        {(r.origin === "cdp_macro" || r.origin === "cdp_handoff") && (
+                          <span className="instant-cdp-hint">
+                            Runs in Sidekix Chrome without moving your mouse
+                          </span>
+                        )}
+                        {r.needsNote && (
+                          <span className="instant-recipe-note">{r.needsNote}</span>
+                        )}
                       </div>
-                      <button
-                        type="button"
-                        className={"instant-add-btn" + (r.installed ? " is-added" : "")}
-                        disabled={r.installed || busyId === r.id}
-                        onClick={() => void onInstallRecipe(r)}
-                      >
-                        {r.installed ? "✓ Added" : "+ Add"}
-                      </button>
+                      {r.requiresAuth ? (
+                        <button
+                          type="button"
+                          className="instant-add-btn is-added is-auth-locked"
+                          disabled
+                          title={r.needsNote ?? "Requires authentication / API token"}
+                        >
+                          Needs Token
+                        </button>
+                      ) : (
+                        <button
+                          type="button"
+                          className={"instant-add-btn" + (r.installed ? " is-added" : "")}
+                          disabled={r.installed || busyId === r.id}
+                          onClick={() => void onInstallRecipe(r)}
+                        >
+                          {r.installed ? "✓ Added" : "+ Add"}
+                        </button>
+                      )}
                     </li>
                   ))}
                 </ul>
@@ -772,14 +944,27 @@ export function InstantActionsSettings() {
                       {app.kind === "web_app" ? "Chrome Web App" : "Mac App"}
                     </span>
                   </div>
-                  <button
-                    type="button"
-                    className={"instant-add-btn" + (app.alreadyAdded ? " is-added" : "")}
-                    disabled={app.alreadyAdded || busyId === "app:" + app.name}
-                    onClick={() => void onQuickAddApp(app)}
-                  >
-                    {app.alreadyAdded ? "✓ Added" : "⚡ Make Instant"}
-                  </button>
+                  <div className="instant-app-chip-btns">
+                    {app.alreadyAdded && !existingPackAppNames.has(app.name.toLowerCase()) && (
+                      <button
+                        type="button"
+                        className="instant-pack-icon-btn"
+                        title={"Generate a recipe pack for " + app.name}
+                        disabled={busyId === "genpack:" + app.name}
+                        onClick={() => void onGeneratePackOnly(app)}
+                      >
+                        {busyId === "genpack:" + app.name ? "Probing…" : "+ Pack"}
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      className={"instant-add-btn" + (app.alreadyAdded ? " is-added" : "")}
+                      disabled={app.alreadyAdded || busyId === "app:" + app.name}
+                      onClick={() => void onQuickAddApp(app)}
+                    >
+                      {app.alreadyAdded ? "✓ Added" : busyId === "app:" + app.name ? "Probing…" : "⚡ Make Instant"}
+                    </button>
+                  </div>
                 </div>
               ))}
             </div>

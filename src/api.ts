@@ -120,7 +120,7 @@ export function macosPermissionStatus(): Promise<MacPermissionStatus> {
   return invoke("macos_permission_status");
 }
 
-export function openMacosPermissionPane(pane: "screen_recording" | "accessibility" | "microphone"): Promise<void> {
+export function openMacosPermissionPane(pane: "screen_recording" | "accessibility" | "microphone" | "app_management"): Promise<void> {
   return invoke("open_macos_permission_pane", { pane });
 }
 
@@ -895,6 +895,8 @@ export type InstantTargetType =
   | "applescript"
   | "browser_js"
   | "hotkey"
+  | "cdp_steps"
+  | "cdp_handoff"
   | "command";
 
 export interface InstantAction {
@@ -955,6 +957,23 @@ export interface InstantRecipe {
   appName: string;
   permissionTier: InstantPermissionTier;
   installed: boolean;
+  origin?: string;
+  requiresAuth?: boolean;
+  needsNote?: string | null;
+}
+
+export interface InstantRecipePack {
+  packId: string;
+  title: string;
+  category: string;
+  appKind: "web_app" | "native_app" | string;
+  appName: string;
+  appPath?: string | null;
+  baseUrl?: string | null;
+  isBuiltin: boolean;
+  probeSummary?: string;
+  probeSources?: string[];
+  recipes: InstantRecipe[];
 }
 
 export interface InstantRunResult {
@@ -971,6 +990,14 @@ export interface InstantRunResult {
   error?: string | null;
   stepCount?: number;
   actionIds?: string[];
+  handoff?: {
+    buddyId: string;
+    chatLabel: string;
+    targetId: string;
+    url: string;
+    missionPrompt: string;
+    goalSummary: string;
+  } | null;
 }
 
 export interface ChatInstantHit {
@@ -1011,6 +1038,20 @@ export const instantActionsStats = () => invoke<InstantActionStats>("instant_act
 export const instantActionsDiscoverApps = () =>
   invoke<DiscoveredApp[]>("instant_actions_discover_apps");
 export const instantActionsRecipes = () => invoke<InstantRecipe[]>("instant_actions_recipes");
+export const instantActionsRecipePacks = () =>
+  invoke<InstantRecipePack[]>("instant_actions_recipe_packs");
+export const instantActionsGenerateAppPack = (
+  appName: string,
+  appPath: string | null,
+  appKind: "web_app" | "native_app",
+) =>
+  invoke<InstantRecipePack>("instant_actions_generate_app_pack", {
+    appName,
+    appPath,
+    appKind,
+  });
+export const instantActionsDeleteAppPack = (packId: string) =>
+  invoke<boolean>("instant_actions_delete_app_pack", { packId });
 export const instantActionsInstallRecipe = (recipeId: string) =>
   invoke<InstantAction>("instant_actions_install_recipe", { recipeId });
 export const instantActionsPromoteTool = (input: PromoteToolInput) =>
@@ -1026,3 +1067,4 @@ export const instantActionsTest = (id: string) =>
   invoke<InstantRunResult>("instant_actions_test", { id });
 export const instantActionsToolCounts = () =>
   invoke<ToolUseRecord[]>("instant_actions_tool_counts");
+export const buddyTakeHandoff = () => invoke<string | null>("buddy_take_handoff");

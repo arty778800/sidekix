@@ -360,6 +360,10 @@ pub fn open_system_settings_pane(pane: &str) -> Result<(), String> {
         "microphone" | "mic" => {
             "x-apple.systempreferences:com.apple.preference.security?Privacy_Microphone"
         }
+        // App Management (macOS 13+). macOS has no public API to query this, so the UI only links here.
+        "app_management" | "app-management" | "app_bundles" => {
+            "x-apple.systempreferences:com.apple.preference.security?Privacy_AppBundles"
+        }
         other => return Err(format!("Unknown macOS permission pane: {other}")),
     };
     let status = std::process::Command::new("open")

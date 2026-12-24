@@ -882,7 +882,8 @@ impl Host for AppHost {
         self.sink.flush_coalesced();
         if !label.trim().is_empty() && self.request_id != 0 {
             let bid = crate::buddies::chat_for_request(self.request_id);
-            crate::island::buddy_set_active(&self.app, &bid, "tool", label);
+            let friendly = friendly_island_tool_label(label);
+            crate::island::buddy_set_active(&self.app, &bid, "tool", &friendly);
         }
         if let Ok(dir) = self.app.path().app_config_dir() {
             if !load_permissions(&dir).show_steps {
@@ -1289,5 +1290,45 @@ pub(crate) mod tests {
         perms.allowed_folders.clear();
         crate::perms::save_permissions(&dir, &perms).unwrap();
         assert!(crate::perms::load_permissions(&dir).allowed_folders.is_empty());
+    }
+}
+
+
+/// Friendly Dynamic Island label for MCP web tool names (e.g. "sidekix_web__web_look").
+/// Only the island text changes; chat steps and tool-usage counts keep the original label.
+pub fn friendly_island_tool_label(label: &str) -> String {
+    let trimmed = label.trim();
+    let mut name = trimmed;
+    for prefix in ["mcp__sidekix_web__", "sidekix_web__", "mcp__", "web__"] {
+        if let Some(rest) = name.strip_prefix(prefix) {
+            name = rest;
+        }
+    }
+    if let Some(rest) = name.strip_prefix("sidekix_web__") {
+        name = rest;
+    }
+    match name {
+        "web_look" => "Looking at page".into(),
+        "web_eval" => "Reading board".into(),
+        "web_click" => "Clicking page".into(),
+        "web_drag" => "Moving piece".into(),
+        "web_key_hold" => "Holding key".into(),
+        "web_type" => "Typing".into(),
+        _ => trimmed.to_string(),
+    }
+}
+
+#[cfg(test)]
+mod island_tool_label_tests {
+    #[test]
+    fn strips_mcp_prefixes_and_maps_web_tools() {
+        use super::friendly_island_tool_label as f;
+        assert_eq!(f("sidekix_web__web_look"), "Looking at page");
+        assert_eq!(f("mcp__sidekix_web__web_eval"), "Reading board");
+        assert_eq!(f("web_click"), "Clicking page");
+        assert_eq!(f("web__web_drag"), "Moving piece");
+        assert_eq!(f("sidekix_web__web_key_hold"), "Holding key");
+        assert_eq!(f("sidekix_web__web_type"), "Typing");
+        assert_eq!(f("read_file"), "read_file");
     }
 }

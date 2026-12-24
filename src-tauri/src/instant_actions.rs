@@ -12,7 +12,7 @@ use std::collections::HashSet;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
-use tauri::{AppHandle, Emitter, WebviewWindow};
+use tauri::{AppHandle, Emitter, Manager, WebviewWindow};
 
 pub const EVENT_CHANGED: &str = "instant-actions-changed";
 pub const EST_LLM_ROUNDTRIP_MS: i64 = 2200;
@@ -28,6 +28,8 @@ pub const TARGET_APPLESCRIPT: &str = "applescript";
 pub const TARGET_BROWSER_JS: &str = "browser_js";
 pub const TARGET_HOTKEY: &str = "hotkey";
 pub const TARGET_COMMAND: &str = "command";
+pub const TARGET_CDP_STEPS: &str = "cdp_steps";
+pub const TARGET_CDP_HANDOFF: &str = "cdp_handoff";
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "camelCase")]
@@ -97,6 +99,30 @@ pub struct InstantRecipe {
     pub app_name: String,
     pub permission_tier: String,
     pub installed: bool,
+    #[serde(default)]
+    pub origin: String,
+    #[serde(default)]
+    pub requires_auth: bool,
+    #[serde(default)]
+    pub needs_note: Option<String>,
+}
+
+#[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct InstantRecipePack {
+    pub pack_id: String,
+    pub title: String,
+    pub category: String,
+    pub app_kind: String,
+    pub app_name: String,
+    pub app_path: Option<String>,
+    pub base_url: Option<String>,
+    pub is_builtin: bool,
+    #[serde(default)]
+    pub probe_summary: String,
+    #[serde(default)]
+    pub probe_sources: Vec<String>,
+    pub recipes: Vec<InstantRecipe>,
 }
 
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
@@ -119,6 +145,8 @@ pub struct InstantRunResult {
     /// Ids of every action executed (chain order).
     #[serde(default)]
     pub action_ids: Vec<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub handoff: Option<crate::cdp_macro::CdpHandoffPayload>,
 }
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -204,6 +232,94 @@ pub fn ensure_tables(conn: &Connection) -> Result<(), String> {
     .map_err(|e| format!("Could not ensure instant_actions tables: {e}"))
 }
 
+/// Idempotent schema v3 creation for persisted auto-generated per-app recipe packs.
+pub fn ensure_recipe_pack_tables(conn: &Connection) -> Result<(), String> {
+    conn.execute_batch(
+        "CREATE TABLE IF NOT EXISTS instant_recipe_packs (
+            pack_id TEXT PRIMARY KEY,
+            title TEXT NOT NULL,
+            app_name TEXT NOT NULL,
+            app_path TEXT,
+            app_kind TEXT NOT NULL,
+            category TEXT NOT NULL,
+            base_url TEXT,
+            source TEXT NOT NULL DEFAULT 'auto',
+            created_at_ms INTEGER NOT NULL,
+            updated_at_ms INTEGER NOT NULL
+        );
+
+        CREATE TABLE IF NOT EXISTS instant_recipe_items (
+            id TEXT PRIMARY KEY,
+            pack_id TEXT NOT NULL,
+            title TEXT NOT NULL,
+            description TEXT NOT NULL,
+            triggers_json TEXT NOT NULL,
+            target_type TEXT NOT NULL,
+            target_value TEXT NOT NULL,
+            app_name TEXT NOT NULL,
+            permission_tier TEXT NOT NULL,
+            sort_order INTEGER NOT NULL DEFAULT 0,
+            FOREIGN KEY (pack_id) REFERENCES instant_recipe_packs(pack_id) ON DELETE CASCADE
+        );
+
+        CREATE INDEX IF NOT EXISTS idx_instant_recipe_items_pack
+            ON instant_recipe_items(pack_id, sort_order);",
+    )
+    .map_err(|e| format!("Could not ensure instant_recipe_pack tables: {e}"))
+}
+
+/// Strictly additive schema v4 column migration for deep-probe metadata & auth-gated hints.
+pub fn ensure_recipe_pack_v4_columns(conn: &Connection) -> Result<(), String> {
+    let has_col = |table: &str, col: &str| -> Result<bool, String> {
+        let mut stmt = conn
+            .prepare(&format!("PRAGMA table_info({table})"))
+            .map_err(|e| format!("Could not inspect {table} columns: {e}"))?;
+        let names: Vec<String> = stmt
+            .query_map([], |r| r.get::<_, String>(1))
+            .map_err(|e| format!("Could not read {table} columns: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Could not collect {table} columns: {e}"))?;
+        Ok(names.iter().any(|n| n == col))
+    };
+
+    if !has_col("instant_recipe_packs", "probe_summary")? {
+        conn.execute(
+            "ALTER TABLE instant_recipe_packs ADD COLUMN probe_summary TEXT NOT NULL DEFAULT ''",
+            [],
+        )
+        .map_err(|e| format!("Could not add probe_summary column: {e}"))?;
+    }
+    if !has_col("instant_recipe_packs", "probe_sources_json")? {
+        conn.execute(
+            "ALTER TABLE instant_recipe_packs ADD COLUMN probe_sources_json TEXT NOT NULL DEFAULT '[]'",
+            [],
+        )
+        .map_err(|e| format!("Could not add probe_sources_json column: {e}"))?;
+    }
+    if !has_col("instant_recipe_items", "origin")? {
+        conn.execute(
+            "ALTER TABLE instant_recipe_items ADD COLUMN origin TEXT NOT NULL DEFAULT 'fallback'",
+            [],
+        )
+        .map_err(|e| format!("Could not add origin column: {e}"))?;
+    }
+    if !has_col("instant_recipe_items", "requires_auth")? {
+        conn.execute(
+            "ALTER TABLE instant_recipe_items ADD COLUMN requires_auth INTEGER NOT NULL DEFAULT 0",
+            [],
+        )
+        .map_err(|e| format!("Could not add requires_auth column: {e}"))?;
+    }
+    if !has_col("instant_recipe_items", "needs_note")? {
+        conn.execute(
+            "ALTER TABLE instant_recipe_items ADD COLUMN needs_note TEXT",
+            [],
+        )
+        .map_err(|e| format!("Could not add needs_note column: {e}"))?;
+    }
+    Ok(())
+}
+
 const LEAD_INS: &[&str] = &[
     "hey sidekix",
     "hey grok",
@@ -255,6 +371,13 @@ pub fn normalize_trigger(raw: &str) -> String {
             break;
         }
     }
+
+    // "versus" / "vs." -> "vs" so "play versus bot" matches the stored trigger "play vs bot".
+    let s = s
+        .split_whitespace()
+        .map(|w| if w == "versus" { "vs" } else { w })
+        .collect::<Vec<_>>()
+        .join(" ");
 
     s.trim().to_string()
 }
@@ -480,7 +603,55 @@ pub fn is_risky_target(
         // Launching a native or web app (even Mail or Messages) just focuses/opens the app.
         return false;
     }
-    RISKY_KEYWORDS.iter().any(|kw| haystack.contains(kw))
+    if tt == TARGET_CDP_STEPS {
+        if crate::cdp_macro::parse_and_validate_steps(target_value).is_err() {
+            return true;
+        }
+    }
+    if tt == TARGET_CDP_HANDOFF {
+        if crate::cdp_macro::parse_and_validate_handoff(target_value).is_err() {
+            return true;
+        }
+    }
+    RISKY_KEYWORDS
+        .iter()
+        .any(|kw| risky_keyword_matches(&haystack, kw))
+}
+
+fn is_word_char(c: char) -> bool {
+    c.is_ascii_alphanumeric() || c == '_'
+}
+
+/// Match a risky keyword on word boundaries so "rm " flags "rm foo" / "rm -rf" but never
+/// "storm", "form", or "alarm"; "mail " never matches inside "email"/"gmail".
+pub fn risky_keyword_matches(haystack: &str, keyword: &str) -> bool {
+    let kw = keyword.trim();
+    if kw.is_empty() {
+        return false;
+    }
+    let dash_suffix = keyword.trim_end().ends_with('-');
+    let bytes = haystack.as_bytes();
+    let mut from = 0usize;
+    while let Some(rel) = haystack[from..].find(kw) {
+        let start = from + rel;
+        let end = start + kw.len();
+        let before_ok = start == 0
+            || !haystack[..start].chars().next_back().map(is_word_char).unwrap_or(false);
+        let after_ok = if dash_suffix {
+            true
+        } else {
+            end >= bytes.len()
+                || !haystack[end..].chars().next().map(is_word_char).unwrap_or(false)
+        };
+        if before_ok && after_ok {
+            return true;
+        }
+        from = start + 1;
+        if from >= haystack.len() {
+            break;
+        }
+    }
+    false
 }
 
 pub fn normalize_target_type(raw: &str) -> String {
@@ -491,6 +662,8 @@ pub fn normalize_target_type(raw: &str) -> String {
         "applescript" | "script" => TARGET_APPLESCRIPT.to_string(),
         "browser_js" | "js" => TARGET_BROWSER_JS.to_string(),
         "hotkey" | "shortcut" => TARGET_HOTKEY.to_string(),
+        "cdp_steps" | "cdp_macro" => TARGET_CDP_STEPS.to_string(),
+        "cdp_handoff" | "cdp_sidekick" => TARGET_CDP_HANDOFF.to_string(),
         "command" | "cmd" | "shell" => TARGET_COMMAND.to_string(),
         _ => TARGET_URL.to_string(),
     }
@@ -541,14 +714,31 @@ pub fn match_action(
         }
     }
 
+    // Pass 1c: optional leading "open " / "launch " / "go to " ("open play vs bot" ->
+    // "play vs bot"). Lower precedence than every exact / article-stripped match above.
+    let verb_rest = strip_leading_open_verb(&norm);
+    if let Some(rest) = verb_rest.as_deref() {
+        if let Some(action) = find_exact(actions, rest, false) {
+            return Some((action.clone(), None));
+        }
+        let rest_stripped = strip_optional_articles(rest);
+        if let Some(action) = find_exact(actions, &rest_stripped, true) {
+            return Some((action.clone(), None));
+        }
+    }
+
     // Guard before parameterized matching: reject long or ambiguous/multi-clause prompts.
     if norm.len() > 80 || is_ambiguous_or_complex(&norm) {
         return None;
     }
 
     // Pass 2: parameterized {query} template match. The captured query stays exact.
+    // Context-aware "play": a game/chess/bot request never falls into a generic media
+    // "play {query}" template (YouTube Music) — it falls through to the model instead.
     if let Some((action, q)) = find_query_template(actions, &norm) {
-        return Some((action, Some(q)));
+        if !play_game_context_blocks(&norm, &action) {
+            return Some((action, Some(q)));
+        }
     }
 
     // Pass 2b: article-insensitive template prefix; the query is re-captured from the
@@ -614,7 +804,79 @@ pub fn match_action(
             }
         }
     }
-    best.map(|(_, action, q)| (action, Some(q)))
+    if let Some((_, action, q)) = best {
+        if !play_game_context_blocks(&norm, &action) {
+            return Some((action, Some(q)));
+        }
+    }
+
+    // Pass 2c: {query} templates after dropping an optional leading "open/launch/go to".
+    if let Some(rest) = verb_rest.as_deref() {
+        if let Some((action, q)) = find_query_template(actions, rest) {
+            if !play_game_context_blocks(rest, &action) {
+                return Some((action, Some(q)));
+            }
+        }
+    }
+    None
+}
+
+const LEADING_OPEN_VERBS: &[&str] = &["open ", "launch ", "go to "];
+
+/// Strip one optional leading "open " / "launch " / "go to " from a normalized phrase.
+pub fn strip_leading_open_verb(norm: &str) -> Option<String> {
+    for verb in LEADING_OPEN_VERBS {
+        if let Some(rest) = norm.strip_prefix(verb) {
+            let rest = rest.trim();
+            if !rest.is_empty() {
+                return Some(rest.to_string());
+            }
+        }
+    }
+    None
+}
+
+const GAME_CONTEXT_WORDS: &[&str] = &[
+    "bot", "bots", "stockfish", "chess", "game", "games", "match", "puzzle", "puzzles", "lichess",
+    "computer", "opponent", "ai", "tournament", "tournaments", "storm",
+];
+
+const MEDIA_QUALIFIER_WORDS: &[&str] = &[
+    "song", "songs", "music", "track", "tracks", "album", "albums", "artist", "artists",
+    "playlist", "playlists", "lyrics", "radio", "podcast", "podcasts", "spotify", "video",
+];
+
+/// True when a "play ..." prompt is about a game/chess/bot (and has no explicit media
+/// qualifier such as "song" or "on youtube music").
+pub fn is_game_play_context(norm: &str) -> bool {
+    let words: Vec<&str> = norm.split_whitespace().collect();
+    if words.len() < 2 || words[0] != "play" {
+        return false;
+    }
+    let padded = format!(" {norm} ");
+    if padded.contains(" youtube music ") || padded.contains(" yt music ") {
+        return false;
+    }
+    if words.iter().any(|w| MEDIA_QUALIFIER_WORDS.contains(w)) {
+        return false;
+    }
+    words[1..].iter().any(|w| GAME_CONTEXT_WORDS.contains(w))
+}
+
+fn is_generic_media_play_action(action: &InstantAction) -> bool {
+    let tv = action.target_value.to_ascii_lowercase();
+    if tv.starts_with("__media__:") || tv.contains("music.youtube.com") || tv.contains("spotify.com")
+    {
+        return true;
+    }
+    action.triggers.iter().any(|t| {
+        let nt = normalize_trigger(t);
+        nt == "play" || nt.starts_with("play {query}")
+    })
+}
+
+fn play_game_context_blocks(norm: &str, action: &InstantAction) -> bool {
+    is_game_play_context(norm) && is_generic_media_play_action(action)
 }
 
 // ---------------------------------------------------------------------------
@@ -1582,10 +1844,941 @@ end tell"#,
                     app_name: app_name.to_string(),
                     permission_tier: tier.to_string(),
                     installed,
+                    origin: "builtin".to_string(),
+                    requires_auth: false,
+                    needs_note: None,
                 }
             },
         )
         .collect()
+}
+
+const BUILTIN_PACK_IDS: &[&str] = &["yt-music", "x", "google-chrome", "macos"];
+
+pub fn is_builtin_pack_id(pack_id: &str) -> bool {
+    BUILTIN_PACK_IDS.contains(&pack_id)
+}
+
+/// Strictly escape a string for safe inclusion inside an AppleScript double-quoted literal.
+pub fn escape_applescript_string(raw: &str) -> String {
+    let mut out = String::with_capacity(raw.len() + 8);
+    for ch in raw.chars() {
+        match ch {
+            '\\' => out.push_str("\\\\"),
+            '"' => out.push_str("\\\""),
+            '\r' | '\n' | '\0' => {}
+            c if c.is_control() => {}
+            c => out.push(c),
+        }
+    }
+    out
+}
+
+/// Parse `plutil -convert json -o -` output from an app's `Contents/Info.plist`.
+/// Returns `(base_url, bundle_name)` when valid.
+pub fn parse_plist_shortcut_metadata(json_str: &str) -> (Option<String>, Option<String>) {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(json_str) else {
+        return (None, None);
+    };
+    let url = val
+        .get("CrAppModeShortcutURL")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|u| crate::apps::is_safe_http_url(u))
+        .map(String::from);
+    let bundle_name = val
+        .get("CFBundleName")
+        .and_then(|v| v.as_str())
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+    (url, bundle_name)
+}
+
+/// Best-effort read of `<app_path>/Contents/Info.plist` using `plutil -convert json -o -`
+/// (direct argv invocation, zero shell interpolation). Returns `(base_url, bundle_name)`.
+pub fn read_app_plist_metadata(app_path: &str) -> (Option<String>, Option<String>) {
+    let trimmed = app_path.trim();
+    if trimmed.is_empty() {
+        return (None, None);
+    }
+    let plist_path = PathBuf::from(trimmed).join("Contents/Info.plist");
+    if !plist_path.is_file() {
+        return (None, None);
+    }
+    let Ok(output) = Command::new("plutil")
+        .args(["-convert", "json", "-o", "-"])
+        .arg(&plist_path)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::null())
+        .output()
+    else {
+        return (None, None);
+    };
+    if !output.status.success() {
+        return (None, None);
+    }
+    let Ok(text) = String::from_utf8(output.stdout) else {
+        return (None, None);
+    };
+    parse_plist_shortcut_metadata(&text)
+}
+
+/// Deterministic category classifier for installed Mac apps and Chrome Web Apps.
+pub fn classify_app(name: &str, kind: &str, base_url: Option<&str>) -> String {
+    let name_l = name.trim().to_ascii_lowercase();
+    let url_l = base_url.unwrap_or("").trim().to_ascii_lowercase();
+    let hay = if url_l.is_empty() {
+        name_l.clone()
+    } else {
+        format!("{name_l} {url_l}")
+    };
+
+    const GAME_KW: &[&str] = &[
+        "mario", "kart", "game", "arcade", "chess", "wordle", "tetris", "snake", "steam",
+        "minecraft", "roblox", "itch.io", "poki", "crazygames", "lichess", "slither", "agar",
+        "pacman", "solitaire", "sudoku", "poker", "valorant", "fortnite", "epic games",
+    ];
+    if GAME_KW.iter().any(|k| hay.contains(k)) {
+        return "game".to_string();
+    }
+
+    const MEDIA_KW: &[&str] = &[
+        "music", "spotify", "netflix", "youtube", "twitch", "plex", "hulu", "disney", "podcast",
+        "radio", "video", "soundcloud", "vimeo", "tidal", "apple tv", "vlc",
+    ];
+    if MEDIA_KW.iter().any(|k| hay.contains(k)) {
+        return "media".to_string();
+    }
+
+    const DEV_KW: &[&str] = &[
+        "cursor", "vscode", "visual studio code", "vs code", "xcode", "terminal", "iterm", "warp",
+        "github", "gitlab", "postman", "docker", "grok build", "hermes", "openbot", "intellij",
+        "datagrip", "tableplus", "insomnia", "zed",
+    ];
+    if name_l == "code" || DEV_KW.iter().any(|k| hay.contains(k)) {
+        return "dev_tool".to_string();
+    }
+
+    const SOCIAL_KW: &[&str] = &[
+        "discord", "reddit", "instagram", "facebook", "threads", "bluesky", "mastodon", "tiktok",
+        "telegram", "whatsapp", "slack", "teams", "messages", "messenger", "twitter", "x.com",
+    ];
+    if name_l == "x" || SOCIAL_KW.iter().any(|k| hay.contains(k)) {
+        return "social".to_string();
+    }
+
+    const PROD_KW: &[&str] = &[
+        "drive", "docs", "sheets", "slides", "notion", "linear", "figma", "calendar", "mail",
+        "gmail", "outlook", "quickbooks", "airtable", "excel", "word", "notes", "jira", "todo",
+        "trello", "obsidian", "bible", "miro", "canva", "dropbox", "evernote", "webull",
+        "robinhood",
+    ];
+    if PROD_KW.iter().any(|k| hay.contains(k)) {
+        return "productivity".to_string();
+    }
+
+    if kind == TARGET_WEB_APP {
+        "web_app".to_string()
+    } else {
+        "native_app".to_string()
+    }
+}
+
+fn applescript_activate_key(app_name: &str, key_expr: &str) -> String {
+    let esc = escape_applescript_string(app_name);
+    format!(
+        "tell application \"{esc}\" to activate\ndelay 0.12\ntell application \"System Events\" to {key_expr}"
+    )
+}
+
+struct AutoRecipeItemDraft {
+    key: &'static str,
+    title: String,
+    description: String,
+    triggers: Vec<String>,
+    target_type: &'static str,
+    target_value: String,
+    permission_tier: &'static str,
+}
+
+fn build_auto_pack_drafts(
+    app_name: &str,
+    app_kind: &str,
+    category: &str,
+    base_url: Option<&str>,
+) -> Vec<AutoRecipeItemDraft> {
+    let app = app_name.trim();
+    let lower = app.to_ascii_lowercase();
+    let is_web = app_kind == TARGET_WEB_APP;
+    let esc = escape_applescript_string(app);
+
+    let focus_target_type = if is_web { TARGET_WEB_APP } else { TARGET_NATIVE_APP };
+    let focus_target_val = if is_web {
+        match base_url {
+            Some(u) if crate::apps::is_safe_http_url(u) => format!("{app}|{u}"),
+            _ => app.to_string(),
+        }
+    } else {
+        app.to_string()
+    };
+
+    let focus = || AutoRecipeItemDraft {
+        key: "focus",
+        title: format!("Focus {app}"),
+        description: format!("Bring {app} to the front immediately."),
+        triggers: vec![format!("focus {lower}"), format!("switch to {lower}")],
+        target_type: focus_target_type,
+        target_value: focus_target_val.clone(),
+        permission_tier: TIER_INSTANT,
+    };
+
+    let fullscreen = || AutoRecipeItemDraft {
+        key: "fullscreen",
+        title: format!("Fullscreen {app}"),
+        description: format!("Toggle macOS fullscreen (Ctrl+Cmd+F) in {app}."),
+        triggers: vec![format!("fullscreen {lower}"), format!("{lower} fullscreen")],
+        target_type: TARGET_APPLESCRIPT,
+        target_value: applescript_activate_key(
+            app,
+            "keystroke \"f\" using {control down, command down}",
+        ),
+        permission_tier: TIER_INSTANT,
+    };
+
+    let reload = |title: String, triggers: Vec<String>| AutoRecipeItemDraft {
+        key: "reload",
+        title,
+        description: format!("Reload {app} using Cmd+R."),
+        triggers,
+        target_type: TARGET_APPLESCRIPT,
+        target_value: applescript_activate_key(app, "keystroke \"r\" using command down"),
+        permission_tier: TIER_INSTANT,
+    };
+
+    let find_in = |title: String| AutoRecipeItemDraft {
+        key: "find",
+        title,
+        description: format!("Open the in-app find bar (Cmd+F) inside {app}."),
+        triggers: vec![format!("find in {lower}"), format!("search in {lower}")],
+        target_type: TARGET_APPLESCRIPT,
+        target_value: applescript_activate_key(app, "keystroke \"f\" using command down"),
+        permission_tier: TIER_INSTANT,
+    };
+
+    let new_window = || AutoRecipeItemDraft {
+        key: "new-window",
+        title: format!("New Window ({app})"),
+        description: format!("Open a new window (Cmd+N) in {app}."),
+        triggers: vec![format!("new {lower} window"), format!("open new {lower} window")],
+        target_type: TARGET_APPLESCRIPT,
+        target_value: applescript_activate_key(app, "keystroke \"n\" using command down"),
+        permission_tier: TIER_INSTANT,
+    };
+
+    let scroll_down = || AutoRecipeItemDraft {
+        key: "scroll-down",
+        title: format!("Scroll Down ({app})"),
+        description: format!("Smoothly scroll down in {app}."),
+        triggers: vec![format!("scroll {lower} down"), format!("scroll down in {lower}")],
+        target_type: TARGET_APPLESCRIPT,
+        target_value: "__scroll__:down".to_string(),
+        permission_tier: TIER_INSTANT,
+    };
+
+    let scroll_up = || AutoRecipeItemDraft {
+        key: "scroll-up",
+        title: format!("Scroll Up ({app})"),
+        description: format!("Smoothly scroll up in {app}."),
+        triggers: vec![format!("scroll {lower} up"), format!("scroll up in {lower}")],
+        target_type: TARGET_APPLESCRIPT,
+        target_value: "__scroll__:up".to_string(),
+        permission_tier: TIER_INSTANT,
+    };
+
+    let hide_app = || AutoRecipeItemDraft {
+        key: "hide",
+        title: format!("Hide {app}"),
+        description: format!("Hide {app} (Cmd+H)."),
+        triggers: vec![format!("hide {lower}")],
+        target_type: TARGET_APPLESCRIPT,
+        target_value: applescript_activate_key(app, "keystroke \"h\" using command down"),
+        permission_tier: TIER_INSTANT,
+    };
+
+    let close_or_quit = || {
+        if is_web {
+            AutoRecipeItemDraft {
+                key: "close",
+                title: format!("Close {app}"),
+                description: format!("Close the active {app} window (Cmd+W). Asks before running."),
+                triggers: vec![format!("close {lower}"), format!("quit {lower}")],
+                target_type: TARGET_APPLESCRIPT,
+                target_value: applescript_activate_key(app, "keystroke \"w\" using command down"),
+                permission_tier: TIER_ASK_FIRST,
+            }
+        } else {
+            AutoRecipeItemDraft {
+                key: "quit",
+                title: format!("Quit {app}"),
+                description: format!("Quit {app}. Asks before running."),
+                triggers: vec![format!("quit {lower}"), format!("close {lower}")],
+                target_type: TARGET_APPLESCRIPT,
+                target_value: format!("tell application \"{esc}\" to quit"),
+                permission_tier: TIER_ASK_FIRST,
+            }
+        }
+    };
+
+    let home_url = || -> Option<AutoRecipeItemDraft> {
+        let u = base_url?.trim();
+        if !crate::apps::is_safe_http_url(u) {
+            return None;
+        }
+        Some(AutoRecipeItemDraft {
+            key: "home",
+            title: format!("Open {app} Home"),
+            description: format!("Open {app}'s home URL directly in Chrome."),
+            triggers: vec![format!("open {lower} home"), format!("{lower} home")],
+            target_type: TARGET_URL,
+            target_value: u.to_string(),
+            permission_tier: TIER_INSTANT,
+        })
+    };
+
+    let mut items = Vec::new();
+    match category {
+        "game" => {
+            items.push(focus());
+            items.push(fullscreen());
+            items.push(AutoRecipeItemDraft {
+                key: "space",
+                title: format!("Pause / Space ({app})"),
+                description: format!("Focus {app} and press Space to start or pause."),
+                triggers: vec![format!("pause {lower}"), format!("start {lower}")],
+                target_type: TARGET_APPLESCRIPT,
+                target_value: applescript_activate_key(app, "key code 49"),
+                permission_tier: TIER_INSTANT,
+            });
+            items.push(reload(
+                format!("Restart / Reload ({app})"),
+                vec![format!("reload {lower}"), format!("restart {lower}")],
+            ));
+            if let Some(h) = home_url() {
+                items.push(h);
+            }
+            items.push(close_or_quit());
+        }
+        "media" => {
+            items.push(focus());
+            items.push(AutoRecipeItemDraft {
+                key: "play-pause",
+                title: format!("Play / Pause ({app})"),
+                description: format!("Toggle media playback for {app}."),
+                triggers: vec![format!("play pause {lower}"), format!("toggle {lower}")],
+                target_type: TARGET_APPLESCRIPT,
+                target_value: "__media__:toggle".to_string(),
+                permission_tier: TIER_INSTANT,
+            });
+            if is_web {
+                items.push(reload(
+                    format!("Reload {app}"),
+                    vec![format!("reload {lower}"), format!("refresh {lower}")],
+                ));
+            }
+            items.push(fullscreen());
+            items.push(scroll_down());
+            items.push(close_or_quit());
+        }
+        "productivity" => {
+            items.push(focus());
+            items.push(find_in(format!("Search in {app}")));
+            items.push(new_window());
+            if is_web {
+                items.push(reload(
+                    format!("Reload {app}"),
+                    vec![format!("reload {lower}"), format!("refresh {lower}")],
+                ));
+            }
+            if let Some(h) = home_url() {
+                items.push(h);
+            }
+            items.push(scroll_down());
+            items.push(scroll_up());
+            items.push(close_or_quit());
+        }
+        "social" => {
+            items.push(focus());
+            items.push(find_in(format!("Find in {app}")));
+            if is_web {
+                items.push(reload(
+                    format!("Reload {app}"),
+                    vec![format!("reload {lower}"), format!("refresh {lower}")],
+                ));
+            }
+            items.push(scroll_down());
+            items.push(scroll_up());
+            items.push(close_or_quit());
+        }
+        "dev_tool" => {
+            items.push(focus());
+            items.push(new_window());
+            items.push(find_in(format!("Find in {app}")));
+            let is_editor = ["cursor", "vscode", "visual studio code", "vs code", "zed"]
+                .iter()
+                .any(|k| lower.contains(k))
+                || lower == "code";
+            if is_editor {
+                items.push(AutoRecipeItemDraft {
+                    key: "palette",
+                    title: format!("Command Palette ({app})"),
+                    description: format!("Open the Command Palette (Cmd+Shift+P) in {app}."),
+                    triggers: vec![
+                        format!("{lower} command palette"),
+                        format!("command palette in {lower}"),
+                    ],
+                    target_type: TARGET_APPLESCRIPT,
+                    target_value: applescript_activate_key(
+                        app,
+                        "keystroke \"p\" using {command down, shift down}",
+                    ),
+                    permission_tier: TIER_INSTANT,
+                });
+            } else {
+                items.push(AutoRecipeItemDraft {
+                    key: "new-tab",
+                    title: format!("New Tab ({app})"),
+                    description: format!("Open a new tab (Cmd+T) in {app}."),
+                    triggers: vec![format!("new {lower} tab"), format!("new tab in {lower}")],
+                    target_type: TARGET_APPLESCRIPT,
+                    target_value: applescript_activate_key(
+                        app,
+                        "keystroke \"t\" using command down",
+                    ),
+                    permission_tier: TIER_INSTANT,
+                });
+            }
+            items.push(hide_app());
+            items.push(close_or_quit());
+        }
+        "web_app" => {
+            items.push(focus());
+            items.push(reload(
+                format!("Reload {app}"),
+                vec![format!("reload {lower}"), format!("refresh {lower}")],
+            ));
+            items.push(fullscreen());
+            items.push(find_in(format!("Find in {app}")));
+            if let Some(h) = home_url() {
+                items.push(h);
+            }
+            items.push(scroll_down());
+            items.push(close_or_quit());
+        }
+        _ => {
+            items.push(focus());
+            items.push(new_window());
+            items.push(find_in(format!("Find in {app}")));
+            items.push(hide_app());
+            items.push(close_or_quit());
+        }
+    }
+    items
+}
+
+/// Generate (or idempotently regenerate) an app recipe pack without a live network probe.
+pub fn generate_app_pack_conn(
+    conn: &Connection,
+    app_name: &str,
+    app_path: Option<&str>,
+    app_kind: &str,
+) -> Result<InstantRecipePack, String> {
+    generate_app_pack_with_probe_conn(conn, app_name, app_path, app_kind, None, None)
+}
+
+/// Generate (or idempotently regenerate) and persist a deep-probed recipe pack for an app.
+/// Merges verified playbooks + live probe discoveries + generic fallbacks (deduped),
+/// without touching already-installed rows in `instant_actions`.
+pub fn generate_app_pack_with_probe_conn(
+    conn: &Connection,
+    app_name: &str,
+    app_path: Option<&str>,
+    app_kind: &str,
+    explicit_base_url: Option<&str>,
+    probe: Option<&crate::app_probe::AppProbeResult>,
+) -> Result<InstantRecipePack, String> {
+    ensure_recipe_pack_tables(conn)?;
+    ensure_recipe_pack_v4_columns(conn)?;
+    let clean_name = app_name.trim();
+    if clean_name.is_empty() {
+        return Err("App name cannot be empty.".into());
+    }
+    let clean_kind = if app_kind.trim().eq_ignore_ascii_case(TARGET_WEB_APP) {
+        TARGET_WEB_APP
+    } else {
+        TARGET_NATIVE_APP
+    };
+
+    let clean_path = app_path
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(String::from);
+
+    let (plist_url, _bundle_name) = clean_path
+        .as_deref()
+        .map(read_app_plist_metadata)
+        .unwrap_or((None, None));
+
+    let base_url = explicit_base_url
+        .map(str::trim)
+        .filter(|u| crate::apps::is_safe_http_url(u))
+        .map(String::from)
+        .or(plist_url);
+
+    let category = classify_app(clean_name, clean_kind, base_url.as_deref());
+    let slug = slugify(clean_name);
+    let pack_id = if slug.is_empty() {
+        "app-custom".to_string()
+    } else {
+        format!("app-{slug}")
+    };
+
+    let playbook = crate::app_probe::verified_playbook_for_app(clean_name, base_url.as_deref());
+    let has_playbook = !playbook.is_empty();
+
+    let mut probe_sources: Vec<String> = probe
+        .map(|p| p.probe_sources.clone())
+        .unwrap_or_default();
+    if has_playbook && !probe_sources.iter().any(|s| s == "playbook") {
+        probe_sources.push("playbook".into());
+    }
+    let bot_challenged = probe.map(|p| p.bot_challenged).unwrap_or(false);
+    let probe_summary = crate::app_probe::build_probe_summary(
+        &probe_sources,
+        bot_challenged,
+        has_playbook,
+    );
+    let probe_sources_json =
+        serde_json::to_string(&probe_sources).unwrap_or_else(|_| "[]".to_string());
+
+    let now = now_ms();
+    let existing_created: Option<i64> = conn
+        .query_row(
+            "SELECT created_at_ms FROM instant_recipe_packs WHERE pack_id = ?1",
+            params![pack_id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|e| format!("Could not query existing recipe pack: {e}"))?;
+    let created_at = existing_created.unwrap_or(now);
+
+    conn.execute(
+        "INSERT INTO instant_recipe_packs (
+            pack_id, title, app_name, app_path, app_kind, category, base_url, source,
+            created_at_ms, updated_at_ms, probe_summary, probe_sources_json
+        ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, 'auto', ?8, ?9, ?10, ?11)
+        ON CONFLICT(pack_id) DO UPDATE SET
+            title = excluded.title,
+            app_name = excluded.app_name,
+            app_path = excluded.app_path,
+            app_kind = excluded.app_kind,
+            category = excluded.category,
+            base_url = excluded.base_url,
+            updated_at_ms = excluded.updated_at_ms,
+            probe_summary = excluded.probe_summary,
+            probe_sources_json = excluded.probe_sources_json",
+        params![
+            pack_id,
+            clean_name,
+            clean_name,
+            clean_path,
+            clean_kind,
+            category,
+            base_url,
+            created_at,
+            now,
+            probe_summary,
+            probe_sources_json
+        ],
+    )
+    .map_err(|e| format!("Could not save recipe pack: {e}"))?;
+
+    conn.execute(
+        "DELETE FROM instant_recipe_items WHERE pack_id = ?1",
+        params![pack_id],
+    )
+    .map_err(|e| format!("Could not refresh recipe pack items: {e}"))?;
+
+    struct MergedItem {
+        id: String,
+        title: String,
+        description: String,
+        triggers: Vec<String>,
+        target_type: String,
+        target_value: String,
+        permission_tier: String,
+        origin: String,
+        requires_auth: bool,
+        needs_note: Option<String>,
+    }
+
+    let mut merged: Vec<MergedItem> = Vec::new();
+    let mut seen_ids: HashSet<String> = HashSet::new();
+    let mut seen_urls: HashSet<String> = HashSet::new();
+    let mut seen_titles: HashSet<String> = HashSet::new();
+    let mut seen_primary_triggers: HashSet<String> = HashSet::new();
+
+    let mut push_unique = |item: MergedItem| {
+        if !seen_ids.insert(item.id.clone()) {
+            return;
+        }
+        let norm_title = normalize_trigger(&item.title);
+        if !norm_title.is_empty() && !seen_titles.insert(norm_title) {
+            return;
+        }
+        if item.target_type == TARGET_URL {
+            let norm_url = item.target_value.trim().trim_end_matches('/').to_ascii_lowercase();
+            if !seen_urls.insert(norm_url) {
+                return;
+            }
+        }
+        if let Some(first_t) = item.triggers.first() {
+            let nt = normalize_trigger(first_t);
+            if !nt.is_empty() && !seen_primary_triggers.insert(nt) {
+                return;
+            }
+        }
+        merged.push(item);
+    };
+
+    for pb in playbook {
+        let item_id = format!("recipe-{pack_id}-{}", pb.key);
+        let tier = if pb.requires_auth {
+            TIER_AI.to_string()
+        } else {
+            enforce_tier(
+                pb.permission_tier,
+                pb.target_type,
+                &pb.target_value,
+                &pb.title,
+                &pb.triggers,
+            )
+        };
+        push_unique(MergedItem {
+            id: item_id,
+            title: pb.title,
+            description: pb.description,
+            triggers: pb.triggers,
+            target_type: pb.target_type.to_string(),
+            target_value: pb.target_value,
+            permission_tier: tier,
+            origin: pb.origin.to_string(),
+            requires_auth: pb.requires_auth,
+            needs_note: pb.needs_note,
+        });
+    }
+
+    if let Some(p) = probe {
+        let lower_app = clean_name.to_ascii_lowercase();
+        for (i, sc) in p.shortcuts.iter().enumerate() {
+            let key_slug = slugify(&sc.title);
+            let key = if key_slug.is_empty() {
+                format!("probe-{i}")
+            } else {
+                format!("probe-{key_slug}")
+            };
+            let item_id = format!("recipe-{pack_id}-{key}");
+            let sc_lower = sc.title.to_ascii_lowercase();
+            let triggers = if sc.is_query_template {
+                vec![
+                    format!("search {lower_app} for {{query}}"),
+                    format!("find {{query}} on {lower_app}"),
+                ]
+            } else if sc_lower.contains(&lower_app) {
+                vec![sc_lower.clone(), format!("open {sc_lower}")]
+            } else {
+                vec![
+                    format!("{sc_lower} {lower_app}"),
+                    format!("open {sc_lower} on {lower_app}"),
+                ]
+            };
+            let tier = enforce_tier(
+                TIER_INSTANT,
+                TARGET_URL,
+                &sc.url,
+                &sc.title,
+                &triggers,
+            );
+            push_unique(MergedItem {
+                id: item_id,
+                title: sc.title.clone(),
+                description: sc.description.clone(),
+                triggers,
+                target_type: TARGET_URL.to_string(),
+                target_value: sc.url.clone(),
+                permission_tier: tier,
+                origin: sc.origin.clone(),
+                requires_auth: false,
+                needs_note: None,
+            });
+        }
+    }
+
+    let drafts = build_auto_pack_drafts(clean_name, clean_kind, &category, base_url.as_deref());
+    for d in drafts {
+        let item_id = format!("recipe-{pack_id}-{}", d.key);
+        let tier = enforce_tier(
+            d.permission_tier,
+            d.target_type,
+            &d.target_value,
+            &d.title,
+            &d.triggers,
+        );
+        push_unique(MergedItem {
+            id: item_id,
+            title: d.title,
+            description: d.description,
+            triggers: d.triggers,
+            target_type: d.target_type.to_string(),
+            target_value: d.target_value,
+            permission_tier: tier,
+            origin: "fallback".to_string(),
+            requires_auth: false,
+            needs_note: None,
+        });
+    }
+
+    for (idx, item) in merged.iter().enumerate() {
+        let triggers_json = serde_json::to_string(&item.triggers)
+            .map_err(|e| format!("Could not serialize recipe triggers: {e}"))?;
+        conn.execute(
+            "INSERT INTO instant_recipe_items (
+                id, pack_id, title, description, triggers_json, target_type, target_value,
+                app_name, permission_tier, sort_order, origin, requires_auth, needs_note
+            ) VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+            params![
+                item.id,
+                pack_id,
+                item.title,
+                item.description,
+                triggers_json,
+                item.target_type,
+                item.target_value,
+                clean_name,
+                item.permission_tier,
+                idx as i64,
+                item.origin,
+                if item.requires_auth { 1i64 } else { 0i64 },
+                item.needs_note
+            ],
+        )
+        .map_err(|e| format!("Could not insert recipe pack item: {e}"))?;
+    }
+
+    let packs = recipe_packs_conn(conn)?;
+    packs
+        .into_iter()
+        .find(|p| p.pack_id == pack_id)
+        .ok_or_else(|| "Generated recipe pack could not be loaded.".into())
+}
+
+/// Delete a custom auto-generated recipe pack. Refuses built-in packs and leaves
+/// already-installed `instant_actions` rows untouched.
+pub fn delete_app_pack_conn(conn: &Connection, pack_id: &str) -> Result<bool, String> {
+    ensure_recipe_pack_tables(conn)?;
+    let clean = pack_id.trim();
+    if is_builtin_pack_id(clean) {
+        return Err("Built-in recipe packs cannot be removed.".into());
+    }
+    conn.execute(
+        "DELETE FROM instant_recipe_items WHERE pack_id = ?1",
+        params![clean],
+    )
+    .map_err(|e| format!("Could not delete recipe pack items: {e}"))?;
+    let affected = conn
+        .execute(
+            "DELETE FROM instant_recipe_packs WHERE pack_id = ?1",
+            params![clean],
+        )
+        .map_err(|e| format!("Could not delete recipe pack: {e}"))?;
+    Ok(affected > 0)
+}
+
+/// Return the 4 built-in packs followed by all persisted auto-generated app recipe packs.
+pub fn recipe_packs_conn(conn: &Connection) -> Result<Vec<InstantRecipePack>, String> {
+    ensure_recipe_pack_tables(conn)?;
+    ensure_recipe_pack_v4_columns(conn)?;
+    let existing = list_actions_conn(conn)?;
+    let existing_ids: HashSet<String> = existing.iter().map(|a| a.id.clone()).collect();
+    let existing_triggers: HashSet<String> = existing
+        .iter()
+        .flat_map(|a| a.triggers.iter().map(|t| normalize_trigger(t)))
+        .collect();
+
+    let builtin_recipes = recipe_catalog(&existing);
+    let builtin_meta: &[(&str, &str, &str, &str, &str)] = &[
+        ("yt-music", "YouTube Music", "media", TARGET_WEB_APP, "YouTube Music"),
+        ("x", "X", "social", TARGET_WEB_APP, "X"),
+        ("google-chrome", "Google / Chrome", "web_app", TARGET_NATIVE_APP, "Google Chrome"),
+        ("macos", "macOS / Productivity", "productivity", TARGET_NATIVE_APP, "macOS"),
+    ];
+
+    let mut out: Vec<InstantRecipePack> = Vec::new();
+    for &(pid, title, cat, kind, app_name) in builtin_meta {
+        let items: Vec<InstantRecipe> = builtin_recipes
+            .iter()
+            .filter(|r| r.pack == pid)
+            .cloned()
+            .collect();
+        out.push(InstantRecipePack {
+            pack_id: pid.to_string(),
+            title: title.to_string(),
+            category: cat.to_string(),
+            app_kind: kind.to_string(),
+            app_name: app_name.to_string(),
+            app_path: None,
+            base_url: None,
+            is_builtin: true,
+            probe_summary: "Built-in".to_string(),
+            probe_sources: vec!["builtin".to_string()],
+            recipes: items,
+        });
+    }
+
+    let mut pack_stmt = conn
+        .prepare(
+            "SELECT pack_id, title, app_name, app_path, app_kind, category, base_url,
+                    probe_summary, probe_sources_json
+             FROM instant_recipe_packs
+             ORDER BY updated_at_ms DESC, pack_id ASC",
+        )
+        .map_err(|e| format!("Could not prepare recipe packs query: {e}"))?;
+
+    let pack_rows: Vec<(String, String, String, Option<String>, String, String, Option<String>, String, String)> =
+        pack_stmt
+            .query_map([], |r| {
+                Ok((
+                    r.get(0)?,
+                    r.get(1)?,
+                    r.get(2)?,
+                    r.get(3)?,
+                    r.get(4)?,
+                    r.get(5)?,
+                    r.get(6)?,
+                    r.get(7)?,
+                    r.get(8)?,
+                ))
+            })
+            .map_err(|e| format!("Could not query recipe packs: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Could not read recipe pack row: {e}"))?;
+
+    let mut item_stmt = conn
+        .prepare(
+            "SELECT id, title, description, triggers_json, target_type, target_value,
+                    app_name, permission_tier, origin, requires_auth, needs_note
+             FROM instant_recipe_items
+             WHERE pack_id = ?1
+             ORDER BY sort_order ASC, id ASC",
+        )
+        .map_err(|e| format!("Could not prepare recipe items query: {e}"))?;
+
+    for (pack_id, title, app_name, app_path, app_kind, category, base_url, probe_summary, probe_sources_json) in pack_rows {
+        let probe_sources: Vec<String> =
+            serde_json::from_str(&probe_sources_json).unwrap_or_default();
+        let items: Vec<InstantRecipe> = item_stmt
+            .query_map(params![pack_id], |r| {
+                let id: String = r.get(0)?;
+                let item_title: String = r.get(1)?;
+                let description: String = r.get(2)?;
+                let triggers_json: String = r.get(3)?;
+                let target_type: String = r.get(4)?;
+                let target_value: String = r.get(5)?;
+                let item_app: String = r.get(6)?;
+                let permission_tier: String = r.get(7)?;
+                let origin: String = r.get(8)?;
+                let requires_auth: i64 = r.get(9)?;
+                let needs_note: Option<String> = r.get(10)?;
+                let triggers: Vec<String> =
+                    serde_json::from_str(&triggers_json).unwrap_or_default();
+                let installed = requires_auth == 0
+                    && (existing_ids.contains(&id)
+                        || triggers
+                            .first()
+                            .map(|t| existing_triggers.contains(&normalize_trigger(t)))
+                            .unwrap_or(false));
+                Ok(InstantRecipe {
+                    id,
+                    pack: pack_id.clone(),
+                    pack_title: title.clone(),
+                    title: item_title,
+                    description,
+                    triggers,
+                    target_type,
+                    target_value,
+                    app_name: item_app,
+                    permission_tier,
+                    installed,
+                    origin,
+                    requires_auth: requires_auth != 0,
+                    needs_note,
+                })
+            })
+            .map_err(|e| format!("Could not query recipe items: {e}"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(|e| format!("Could not read recipe item row: {e}"))?;
+
+        out.push(InstantRecipePack {
+            pack_id,
+            title,
+            category,
+            app_kind,
+            app_name,
+            app_path,
+            base_url,
+            is_builtin: false,
+            probe_summary,
+            probe_sources,
+            recipes: items,
+        });
+    }
+
+    Ok(out)
+}
+
+/// Flattened list of all built-in + persisted auto-generated recipes.
+pub fn all_recipes_conn(conn: &Connection) -> Result<Vec<InstantRecipe>, String> {
+    let packs = recipe_packs_conn(conn)?;
+    Ok(packs.into_iter().flat_map(|p| p.recipes).collect())
+}
+
+/// Install a recipe by ID (supports both built-in and persisted auto-generated recipe items).
+pub fn install_recipe_conn(conn: &Connection, recipe_id: &str) -> Result<InstantAction, String> {
+    let catalog = all_recipes_conn(conn)?;
+    let recipe = catalog
+        .into_iter()
+        .find(|r| r.id == recipe_id)
+        .ok_or_else(|| format!("Recipe '{recipe_id}' not found."))?;
+    if recipe.requires_auth {
+        return Err(recipe
+            .needs_note
+            .unwrap_or_else(|| "This action requires authentication / an API token.".into()));
+    }
+    upsert_action_conn(
+        conn,
+        InstantActionInput {
+            id: Some(recipe.id),
+            title: recipe.title,
+            triggers: recipe.triggers,
+            target_type: recipe.target_type,
+            target_value: recipe.target_value,
+            app_name: Some(recipe.app_name),
+            permission_tier: Some(recipe.permission_tier),
+            enabled: Some(true),
+            source: Some("recipe".into()),
+        },
+    )
 }
 
 fn url_encode_query(q: &str) -> String {
@@ -2232,16 +3425,31 @@ pub async fn try_run_internal(
             };
         }
         crate::island::buddy_set_active(app, caller_id, "working", &island_instant_label(&action.title));
-        return match execute_action_chrome_aware(
-            &action,
-            query.as_deref(),
-            caller_id,
-            scroll_speed,
-            profile.as_deref(),
-        )
-        .await
+        let exec_res: Result<(String, Option<crate::cdp_macro::CdpHandoffPayload>), String> =
+            if action.target_type == TARGET_CDP_STEPS {
+                match app.path().app_config_dir() {
+                    Ok(dir) => crate::cdp_macro::execute_cdp_steps(&dir, &action.target_value, query.as_deref())
+                        .await
+                        .map(|o| (o.summary, None)),
+                    Err(e) => Err(format!("Could not resolve config folder: {e}")),
+                }
+            } else if action.target_type == TARGET_CDP_HANDOFF {
+                crate::cdp_macro::execute_cdp_handoff(app, &action.target_value, query.as_deref())
+                    .await
+            } else {
+                execute_action_chrome_aware(
+                    &action,
+                    query.as_deref(),
+                    caller_id,
+                    scroll_speed,
+                    profile.as_deref(),
+                )
+                .await
+                .map(|r| (r, None))
+            };
+        return match exec_res
         {
-            Ok(reply) => {
+            Ok((reply, handoff)) => {
                 let elapsed_ms = started.elapsed().as_millis() as u64;
                 let est_saved =
                     crate::db::with_conn(|conn| record_hit_conn(conn, &action.id, elapsed_ms))
@@ -2263,6 +3471,7 @@ pub async fn try_run_internal(
                     error: None,
                     step_count: 1,
                     action_ids: vec![action.id],
+                    handoff,
                 }
             }
             Err(err) => InstantRunResult {
@@ -2279,6 +3488,7 @@ pub async fn try_run_internal(
                 error: Some(err),
                 step_count: 0,
                 action_ids: vec![],
+                handoff: None,
             },
         };
     }
@@ -2372,6 +3582,7 @@ pub async fn try_run_internal(
         error: None,
         step_count: ids.len(),
         action_ids: ids,
+        handoff: None,
     }
 }
 
@@ -2550,8 +3761,64 @@ pub fn instant_actions_discover_apps() -> Result<Vec<DiscoveredApp>, String> {
 
 #[tauri::command]
 pub fn instant_actions_recipes() -> Result<Vec<InstantRecipe>, String> {
-    let existing = crate::db::with_conn(|conn| list_actions_conn(conn))?;
-    Ok(recipe_catalog(&existing))
+    crate::db::with_conn(|conn| all_recipes_conn(conn))
+}
+
+#[tauri::command]
+pub fn instant_actions_recipe_packs() -> Result<Vec<InstantRecipePack>, String> {
+    crate::db::with_conn(|conn| recipe_packs_conn(conn))
+}
+
+#[tauri::command]
+pub async fn instant_actions_generate_app_pack(
+    app: AppHandle,
+    app_name: String,
+    app_path: Option<String>,
+    app_kind: String,
+) -> Result<InstantRecipePack, String> {
+    let clean_kind = if app_kind.trim().eq_ignore_ascii_case(TARGET_WEB_APP) {
+        TARGET_WEB_APP.to_string()
+    } else {
+        TARGET_NATIVE_APP.to_string()
+    };
+
+    let (plist_url, _) = app_path
+        .as_deref()
+        .map(read_app_plist_metadata)
+        .unwrap_or((None, None));
+
+    let probe = if clean_kind == TARGET_WEB_APP {
+        if let Some(ref u) = plist_url {
+            Some(crate::app_probe::probe_web_app(u).await)
+        } else {
+            None
+        }
+    } else {
+        None
+    };
+
+    let pack = crate::db::with_conn(|conn| {
+        generate_app_pack_with_probe_conn(
+            conn,
+            &app_name,
+            app_path.as_deref(),
+            &clean_kind,
+            plist_url.as_deref(),
+            probe.as_ref(),
+        )
+    })?;
+    let _ = app.emit(EVENT_CHANGED, ());
+    Ok(pack)
+}
+
+#[tauri::command]
+pub fn instant_actions_delete_app_pack(
+    app: AppHandle,
+    pack_id: String,
+) -> Result<bool, String> {
+    let deleted = crate::db::with_conn(|conn| delete_app_pack_conn(conn, &pack_id))?;
+    let _ = app.emit(EVENT_CHANGED, ());
+    Ok(deleted)
 }
 
 #[tauri::command]
@@ -2559,28 +3826,7 @@ pub fn instant_actions_install_recipe(
     app: AppHandle,
     recipe_id: String,
 ) -> Result<InstantAction, String> {
-    let existing = crate::db::with_conn(|conn| list_actions_conn(conn))?;
-    let catalog = recipe_catalog(&existing);
-    let recipe = catalog
-        .into_iter()
-        .find(|r| r.id == recipe_id)
-        .ok_or_else(|| format!("Recipe '{recipe_id}' not found."))?;
-    let saved = crate::db::with_conn(|conn| {
-        upsert_action_conn(
-            conn,
-            InstantActionInput {
-                id: Some(recipe.id),
-                title: recipe.title,
-                triggers: recipe.triggers,
-                target_type: recipe.target_type,
-                target_value: recipe.target_value,
-                app_name: Some(recipe.app_name),
-                permission_tier: Some(recipe.permission_tier),
-                enabled: Some(true),
-                source: Some("recipe".into()),
-            },
-        )
-    })?;
+    let saved = crate::db::with_conn(|conn| install_recipe_conn(conn, &recipe_id))?;
     let _ = app.emit(EVENT_CHANGED, ());
     Ok(saved)
 }
@@ -2662,8 +3908,24 @@ pub async fn instant_actions_test(
         .map(|st| crate::fast_scroll::speed_from_about_me(&st.about_me))
         .unwrap_or(crate::fast_scroll::DEFAULT_PX_PER_SEC);
     let profile = settings.and_then(|st| valid_chrome_profile_dir(&st.chrome_profile_dir));
-    match execute_action_chrome_aware(&runnable, None, &caller_id, speed, profile.as_deref()).await {
-        Ok(reply) => {
+    let exec_res: Result<(String, Option<crate::cdp_macro::CdpHandoffPayload>), String> =
+        if runnable.target_type == TARGET_CDP_STEPS {
+            match app.path().app_config_dir() {
+                Ok(dir) => crate::cdp_macro::execute_cdp_steps(&dir, &runnable.target_value, None)
+                    .await
+                    .map(|o| (o.summary, None)),
+                Err(e) => Err(format!("Could not resolve config folder: {e}")),
+            }
+        } else if runnable.target_type == TARGET_CDP_HANDOFF {
+            crate::cdp_macro::execute_cdp_handoff(&app, &runnable.target_value, None)
+                .await
+        } else {
+            execute_action_chrome_aware(&runnable, None, &caller_id, speed, profile.as_deref())
+                .await
+                .map(|r| (r, None))
+        };
+    match exec_res {
+        Ok((reply, handoff)) => {
             let elapsed_ms = started.elapsed().as_millis() as u64;
             let saved = crate::db::with_conn(|conn| record_hit_conn(conn, &action.id, elapsed_ms))
                 .unwrap_or((EST_LLM_ROUNDTRIP_MS - elapsed_ms as i64).max(0));
@@ -2675,6 +3937,7 @@ pub async fn instant_actions_test(
                 action_title: Some(action.title),
                 tier: Some(action.permission_tier),
                 reply: Some(reply),
+                handoff,
                 elapsed_ms,
                 est_ms_saved: saved,
                 step_count: 1,
@@ -3053,5 +4316,350 @@ mod tests {
         let packs: std::collections::BTreeSet<String> = cat.iter().map(|r| r.pack.clone()).collect();
         assert_eq!(packs.len(), 4);
         assert!(cat.iter().filter(|r| r.pack == "macos").all(|r| r.target_type == TARGET_NATIVE_APP && r.permission_tier == TIER_INSTANT));
+    }
+
+    #[test]
+    fn classify_app_categories() {
+        assert_eq!(classify_app("Mario Kart", TARGET_WEB_APP, None), "game");
+        assert_eq!(classify_app("My Chess", TARGET_WEB_APP, Some("https://lichess.org")), "game");
+        assert_eq!(classify_app("Google Drive", TARGET_WEB_APP, None), "productivity");
+        assert_eq!(classify_app("Cursor", TARGET_NATIVE_APP, None), "dev_tool");
+        assert_eq!(classify_app("Spotify", TARGET_NATIVE_APP, None), "media");
+        assert_eq!(classify_app("Discord", TARGET_NATIVE_APP, None), "social");
+        assert_eq!(classify_app("Slack", TARGET_NATIVE_APP, None), "social");
+        assert_eq!(classify_app("Custom Portal", TARGET_WEB_APP, None), "web_app");
+        assert_eq!(classify_app("Preview", TARGET_NATIVE_APP, None), "native_app");
+    }
+
+    #[test]
+    fn escape_applescript_string_is_safe() {
+        let raw = "O'Brien's \"Game\" \\ test\nline2\r\0";
+        let esc = escape_applescript_string(raw);
+        assert_eq!(esc, "O'Brien's \\\"Game\\\" \\\\ testline2");
+        assert!(!esc.contains('\n'));
+        assert!(!esc.contains('\r'));
+        assert!(!esc.contains('\0'));
+    }
+
+    #[test]
+    fn parse_plist_shortcut_metadata_extracts_url_and_name() {
+        let json = r#"{"CrAppModeShortcutURL":"https://mariokart.example.com/play","CFBundleName":"Mario Kart"}"#;
+        let (url, name) = parse_plist_shortcut_metadata(json);
+        assert_eq!(url.as_deref(), Some("https://mariokart.example.com/play"));
+        assert_eq!(name.as_deref(), Some("Mario Kart"));
+
+        let unsafe_json = r#"{"CrAppModeShortcutURL":"javascript:alert(1)","CFBundleName":"Bad"}"#;
+        let (bad_url, bad_name) = parse_plist_shortcut_metadata(unsafe_json);
+        assert_eq!(bad_url, None);
+        assert_eq!(bad_name.as_deref(), Some("Bad"));
+    }
+
+    #[test]
+    fn schema_v2_to_v3_migration_preserves_existing_actions() {
+        let tmp = std::env::temp_dir().join(format!("sidekix-v2-v3-test-{}.db", now_ms()));
+        let _ = std::fs::remove_file(&tmp);
+        {
+            let conn = Connection::open(&tmp).unwrap();
+            conn.execute_batch(
+                "CREATE TABLE schema_version (version INTEGER PRIMARY KEY, applied_at INTEGER NOT NULL);
+                 CREATE TABLE messages (id TEXT PRIMARY KEY, status TEXT NOT NULL DEFAULT 'done');
+                 INSERT INTO schema_version(version, applied_at) VALUES (1, 100), (2, 200);",
+            )
+            .unwrap();
+            ensure_tables(&conn).unwrap();
+            conn.execute(
+                "INSERT INTO instant_actions (
+                    id, title, triggers_json, target_type, target_value, app_name,
+                    permission_tier, enabled, source, hit_count, last_used_ms, est_ms_saved,
+                    created_at_ms, updated_at_ms
+                 ) VALUES (
+                    'seed-google', 'Open Google', '[\"open google\"]', 'url', 'https://www.google.com',
+                    'Google Chrome', 'instant', 1, 'seed', 7, 999, 14000, 100, 200
+                 )",
+                [],
+            )
+            .unwrap();
+        }
+
+        let (conn, _boot) = crate::db::open_and_init(&tmp, None).unwrap();
+        let ver: i64 = conn
+            .query_row("SELECT MAX(version) FROM schema_version", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(ver, 4);
+
+        let a = get_action_conn(&conn, "seed-google").unwrap().unwrap();
+        assert_eq!(a.hit_count, 7);
+        assert_eq!(a.est_ms_saved, 14000);
+
+        let pack_count: i64 = conn
+            .query_row("SELECT COUNT(*) FROM instant_recipe_packs", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(pack_count, 0);
+
+        let _ = std::fs::remove_file(&tmp);
+        let _ = std::fs::remove_file(format!("{}-wal", tmp.display()));
+        let _ = std::fs::remove_file(format!("{}-shm", tmp.display()));
+    }
+
+    #[test]
+    fn generate_regenerate_install_and_delete_app_pack() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_tables(&conn).unwrap();
+        ensure_recipe_pack_tables(&conn).unwrap();
+
+        let pack = generate_app_pack_conn(&conn, "Mario Kart", None, TARGET_WEB_APP).unwrap();
+        assert_eq!(pack.pack_id, "app-mario-kart");
+        assert_eq!(pack.category, "game");
+        assert!(!pack.is_builtin);
+        assert!(pack.recipes.len() >= 5);
+
+        let close_item = pack.recipes.iter().find(|r| r.title.starts_with("Close")).unwrap();
+        assert_eq!(close_item.permission_tier, TIER_ASK_FIRST);
+        let full_item = pack.recipes.iter().find(|r| r.title.starts_with("Fullscreen")).unwrap();
+        assert_eq!(full_item.permission_tier, TIER_INSTANT);
+
+        let installed = install_recipe_conn(&conn, &full_item.id).unwrap();
+        assert_eq!(installed.id, full_item.id);
+        record_hit_conn(&conn, &installed.id, 15).unwrap();
+
+        // Idempotent regenerate preserves installed action and its hit count
+        let regen = generate_app_pack_conn(&conn, "Mario Kart", None, TARGET_WEB_APP).unwrap();
+        assert!(regen.recipes.iter().find(|r| r.id == full_item.id).unwrap().installed);
+        let after_regen = get_action_conn(&conn, &installed.id).unwrap().unwrap();
+        assert_eq!(after_regen.hit_count, 1);
+
+        // Built-in packs cannot be deleted
+        assert!(delete_app_pack_conn(&conn, "yt-music").is_err());
+
+        // Deleting custom pack removes pack but preserves installed instant_actions row
+        assert!(delete_app_pack_conn(&conn, "app-mario-kart").unwrap());
+        let packs_after = recipe_packs_conn(&conn).unwrap();
+        assert_eq!(packs_after.len(), 4);
+        let still_there = get_action_conn(&conn, &installed.id).unwrap().unwrap();
+        assert_eq!(still_there.hit_count, 1);
+    }
+
+
+
+    #[test]
+    fn lichess_and_ytm_deep_probe_merge_and_matcher_precedence() {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_tables(&conn).unwrap();
+        ensure_recipe_pack_tables(&conn).unwrap();
+        ensure_recipe_pack_v4_columns(&conn).unwrap();
+        seed_defaults_conn(&conn).unwrap();
+
+        let synthetic_probe = crate::app_probe::AppProbeResult {
+            app_display_name: Some("Lichess".into()),
+            manifest_url: None,
+            shortcuts: vec![crate::app_probe::DiscoveredShortcut {
+                title: "Studies".into(),
+                description: "Open Lichess Studies.".into(),
+                url: "https://lichess.org/study".into(),
+                origin: "page_link".into(),
+                is_query_template: false,
+            }],
+            probe_sources: vec!["page_link".into(), "public_api".into()],
+            probe_summary: "Deep Probe · Links + Public API".into(),
+            bot_challenged: true,
+            public_api_live: true,
+        };
+
+        let lichess_pack = generate_app_pack_with_probe_conn(
+            &conn,
+            "lichess.org",
+            None,
+            TARGET_WEB_APP,
+            Some("https://lichess.org/"),
+            Some(&synthetic_probe),
+        )
+        .unwrap();
+        assert!(lichess_pack.probe_summary.contains("Playbook"));
+        assert!(lichess_pack.recipes.iter().any(|r| r.origin == "page_link" && r.title == "Studies"));
+
+        let move_hint = lichess_pack
+            .recipes
+            .iter()
+            .find(|r| r.origin == "api_hint")
+            .expect("expected Board API auth hint");
+        assert!(move_hint.requires_auth);
+        assert!(install_recipe_conn(&conn, &move_hint.id).is_err());
+
+        for r in &lichess_pack.recipes {
+            if !r.requires_auth && r.permission_tier == TIER_INSTANT {
+                install_recipe_conn(&conn, &r.id).unwrap();
+            }
+        }
+
+        let ytm_pack = generate_app_pack_with_probe_conn(
+            &conn,
+            "YouTube Music",
+            None,
+            TARGET_WEB_APP,
+            Some("https://music.youtube.com/"),
+            None,
+        )
+        .unwrap();
+        for r in &ytm_pack.recipes {
+            if !r.requires_auth && r.permission_tier == TIER_INSTANT {
+                install_recipe_conn(&conn, &r.id).unwrap();
+            }
+        }
+        install_recipe_conn(&conn, "recipe-chrome-new-tab").unwrap();
+
+        let actions = list_actions_conn(&conn).unwrap();
+
+        let (m_chess, q_chess) = match_action(&actions, "start a chess match").unwrap();
+        assert_eq!(m_chess.title, "Create Custom Chess Game");
+        assert_eq!(q_chess, None);
+
+        let (m_bot, q_bot) = match_action(&actions, "play vs bot").unwrap();
+        assert_eq!(m_bot.title, "Play vs Bot (Stockfish)");
+        assert_eq!(q_bot, None);
+
+        let (m_puz, _) = match_action(&actions, "open puzzles").unwrap();
+        assert_eq!(m_puz.title, "Open Chess Puzzles");
+
+        let (m_drake, q_drake) = match_action(&actions, "play Drake").unwrap();
+        assert_eq!(m_drake.title, "Play / Search Artist or Song");
+        assert_eq!(q_drake.as_deref(), Some("drake"));
+
+        let (m_drake_ytm, q_drake_ytm) =
+            match_action(&actions, "play Drake on YouTube Music").unwrap();
+        assert_eq!(m_drake_ytm.title, "Play / Search Artist or Song");
+        assert_eq!(q_drake_ytm.as_deref(), Some("drake"));
+
+        let (m_pause, _) = match_action(&actions, "pause").unwrap();
+        assert_eq!(m_pause.title, "Pause / Play Music");
+
+        let (m_skip, _) = match_action(&actions, "skip").unwrap();
+        assert_eq!(m_skip.title, "Skip / Next Track");
+
+        let (m_vol, _) = match_action(&actions, "volume up").unwrap();
+        assert_eq!(m_vol.title, "Volume Up");
+
+        let (m_google, _) = match_action(&actions, "open google").unwrap();
+        assert_eq!(m_google.title, "Open Google");
+        let (m_tab, _) = match_action(&actions, "open a new tab").unwrap();
+        assert_eq!(m_tab.title, "New Chrome Tab");
+        let (m_x, _) = match_action(&actions, "open X").unwrap();
+        assert_eq!(m_x.title, "Open X");
+    }
+
+    fn trig_test_action(id: &str, title: &str, triggers: &[&str], tt: &str, tv: &str) -> InstantAction {
+        InstantAction {
+            id: id.into(),
+            title: title.into(),
+            triggers: triggers.iter().map(|t| t.to_string()).collect(),
+            target_type: tt.into(),
+            target_value: tv.into(),
+            app_name: None,
+            permission_tier: TIER_INSTANT.into(),
+            enabled: true,
+            source: "test".into(),
+            hit_count: 0,
+            last_used_ms: None,
+            est_ms_saved: 0,
+            created_at_ms: 0,
+            updated_at_ms: 0,
+        }
+    }
+
+    fn trigger_polish_actions() -> Vec<InstantAction> {
+        let conn = Connection::open_in_memory().unwrap();
+        ensure_tables(&conn).unwrap();
+        ensure_recipe_pack_tables(&conn).unwrap();
+        seed_defaults_conn(&conn).unwrap();
+        let lichess = generate_app_pack_with_probe_conn(
+            &conn, "lichess.org", None, TARGET_WEB_APP, Some("https://lichess.org/"), None,
+        ).unwrap();
+        let ytm = generate_app_pack_with_probe_conn(
+            &conn, "YouTube Music", None, TARGET_WEB_APP, Some("https://music.youtube.com/"), None,
+        ).unwrap();
+        for r in lichess.recipes.iter().chain(ytm.recipes.iter()) {
+            if !r.requires_auth && r.permission_tier == TIER_INSTANT {
+                install_recipe_conn(&conn, &r.id).unwrap();
+            }
+        }
+        install_recipe_conn(&conn, "recipe-chrome-new-tab").unwrap();
+        list_actions_conn(&conn).unwrap()
+    }
+
+    fn matched_title(actions: &[InstantAction], text: &str) -> Option<(String, Option<String>)> {
+        match_action(actions, text).map(|(a, q)| (a.title, q))
+    }
+
+    #[test]
+    fn trigger_polish_versus_open_prefix_and_play_context() {
+        assert_eq!(normalize_trigger("play versus bot"), "play vs bot");
+        assert_eq!(normalize_trigger("Play vs. bot"), "play vs bot");
+        let a = trigger_polish_actions();
+        let bot = "Play vs Bot (Stockfish)";
+        for p in ["play versus bot", "open play versus bot", "open play vs bot", "play vs bot", "launch play vs. bot", "go to play vs bot"] {
+            assert_eq!(matched_title(&a, p).map(|m| m.0), Some(bot.to_string()), "{p}");
+        }
+        assert_eq!(matched_title(&a, "start a chess match").map(|m| m.0), Some("Create Custom Chess Game".into()));
+        let chess_play = matched_title(&a, "play a chess match");
+        println!("PLAY_CHESS_MATCH={chess_play:?}");
+        assert!(chess_play.as_ref().map(|m| m.0 != "Play / Search Artist or Song").unwrap_or(true), "{chess_play:?}");
+        let unknown = matched_title(&a, "play unknown chess opening");
+        assert!(unknown.as_ref().map(|m| m.0 != "Play / Search Artist or Song").unwrap_or(true), "{unknown:?}");
+
+        let drake = matched_title(&a, "play Drake").unwrap();
+        assert_eq!(drake.0, "Play / Search Artist or Song");
+        assert_eq!(drake.1.as_deref(), Some("drake"));
+        let drake_ytm = matched_title(&a, "play Drake on YouTube Music").unwrap();
+        assert_eq!(drake_ytm.0, "Play / Search Artist or Song");
+        let explicit = matched_title(&a, "play vs bot on youtube music").unwrap();
+        assert_eq!(explicit.0, "Play / Search Artist or Song");
+
+        assert_eq!(matched_title(&a, "play music").map(|m| m.0), Some("Play Music".into()));
+        assert_eq!(matched_title(&a, "pause").map(|m| m.0), Some("Pause / Play Music".into()));
+        assert_eq!(matched_title(&a, "skip").map(|m| m.0), Some("Skip / Next Track".into()));
+        assert_eq!(matched_title(&a, "volume up").map(|m| m.0), Some("Volume Up".into()));
+        assert!(matched_title(&a, "play").is_none());
+
+        assert_eq!(matched_title(&a, "open google").map(|m| m.0), Some("Open Google".into()));
+        assert_eq!(matched_title(&a, "go to google").map(|m| m.0), Some("Open Google".into()));
+        assert_eq!(matched_title(&a, "open a new tab").map(|m| m.0), Some("New Chrome Tab".into()));
+        assert_eq!(matched_title(&a, "open X").map(|m| m.0), Some("Open X".into()));
+        // ("open lichess org" is a user-created row, not part of the generated pack.)
+        assert_eq!(matched_title(&a, "open puzzles").map(|m| m.0), Some("Open Chess Puzzles".into()));
+    }
+
+    #[test]
+    fn risky_keywords_use_word_boundaries() {
+        assert!(!is_risky_target("url", "https://lichess.org/storm", "Puzzle Storm", &["puzzle storm".into()]));
+        for safe in ["platform settings", "confirm dialog", "alarm clock", "form filler", "gmail inbox view"] {
+            assert!(!risky_keyword_matches(safe, "rm ") && !risky_keyword_matches(safe, "mail "), "{safe}");
+        }
+        assert!(is_risky_target("applescript", "rm -rf /tmp/test", "Delete", &["delete temp".into()]));
+        assert!(risky_keyword_matches("rm foo", "rm "));
+        assert!(risky_keyword_matches("do rm -rf /tmp/x", "rm -"));
+        assert!(risky_keyword_matches("send email", "email"));
+        assert!(risky_keyword_matches("please send it", "send"));
+        // Close actions stay approval-gated by their stored ask_first tier.
+        assert_eq!(enforce_tier(TIER_ASK_FIRST, "applescript", "close window", "Close lichess.org", &["close lichess.org".into()]), TIER_ASK_FIRST);
+    }
+
+    #[test]
+    fn cdp_bridge_recipes_route_cleanly_alongside_url_actions() {
+        let a = trigger_polish_actions();
+        assert_eq!(matched_title(&a, "play puzzle storm").map(|m| m.0), Some("Puzzle Storm".into()));
+        assert_eq!(matched_title(&a, "start puzzle storm").map(|m| m.0), Some("Start Puzzle Storm (CDP Macro)".into()));
+        assert_eq!(matched_title(&a, "auto play vs bot").map(|m| m.0), Some("Auto-Play vs Bot (CDP + Sidekick)".into()));
+        assert_eq!(matched_title(&a, "sidekick play vs bot").map(|m| m.0), Some("Auto-Play vs Bot (CDP + Sidekick)".into()));
+        assert_eq!(matched_title(&a, "auto play puzzle storm").map(|m| m.0), Some("Auto-Play Puzzle Storm (CDP + Sidekick)".into()));
+        let first = matched_title(&a, "play first Drake").unwrap();
+        assert_eq!(first.0, "Play First Result (CDP Macro)");
+        assert_eq!(first.1.as_deref(), Some("drake"));
+        // Verify Play vs Bot uses live Lichess lobby hash URL (#ai, not 404 /setup/ai)
+        let bot_action = a.iter().find(|x| x.title == "Play vs Bot (Stockfish)").unwrap();
+        assert_eq!(bot_action.target_value, "https://lichess.org/#ai");
+        // Unsafe CDP JSON specs are forced to ask_first
+        assert_eq!(
+            enforce_tier(TIER_INSTANT, TARGET_CDP_STEPS, r#"{"startUrl":"file:///etc/passwd","steps":[]}"#, "Bad", &["bad".into()]),
+            TIER_ASK_FIRST
+        );
     }
 }

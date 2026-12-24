@@ -501,6 +501,24 @@ pub async fn ask_grok(
     #[cfg(target_os = "macos")]
     if !research {
         if let Some(last) = history.last().filter(|m| m.role == "user") {
+            let trimmed_low = last.text.trim().to_ascii_lowercase();
+            let wants_stop_chess = crate::chess_loop::is_running()
+                && (crate::fast_scroll::is_bare_stop(&last.text)
+                    || matches!(
+                        trimmed_low.as_str(),
+                        "stop storm" | "stop puzzle storm" | "stop chess" | "stop stockfish" | "stop auto play" | "stop autoplay"
+                    ));
+            if wants_stop_chess {
+                crate::chess_loop::stop_with_app(&app);
+                let reply = "Stopped the Stockfish Puzzle Storm demo.";
+                emit_provider_mode(&app, request_id, &route, None);
+                let _ = app.emit("chat-delta", ChatDelta { id: request_id, text: reply.into() });
+                crate::island::buddy_set_active(&app, &island_buddy_id, "done", reply);
+                if let Ok(mut map) = EMIT_CONTEXT.lock() {
+                    map.remove(&request_id);
+                }
+                return Ok(());
+            }
             if let Some(cmd) = crate::fast_scroll::match_scroll(&last.text) {
                 use crate::fast_scroll::ScrollCommand;
                 let bare = crate::fast_scroll::is_bare_stop(&last.text);

@@ -12,6 +12,8 @@ mod apps;
 mod brain;
 mod cdp;
 mod chat;
+mod chess_loop;
+mod companion_click;
 mod db;
 mod diag;
 mod connectors;
@@ -23,6 +25,9 @@ mod engage;
 mod fast_open;
 mod fast_play;
 mod fast_scroll;
+mod app_probe;
+mod cdp_macro;
+mod cdp_mcp;
 mod instant_actions;
 mod files;
 mod fullscreen;
@@ -167,6 +172,7 @@ pub fn run() {
             perms::init(app.handle().clone());
             db::init(app.handle());
             island::init(app.handle());
+            companion_click::start(app.handle());
             winctx::start_watch();
             #[cfg(target_os = "windows")]
             dropfix::start(app.handle().clone());
@@ -320,6 +326,9 @@ pub fn run() {
             instant_actions::instant_actions_stats,
             instant_actions::instant_actions_discover_apps,
             instant_actions::instant_actions_recipes,
+            instant_actions::instant_actions_recipe_packs,
+            instant_actions::instant_actions_generate_app_pack,
+            instant_actions::instant_actions_delete_app_pack,
             instant_actions::instant_actions_install_recipe,
             instant_actions::instant_actions_promote_tool,
             instant_actions::instant_actions_try_run,
@@ -349,6 +358,9 @@ pub fn run() {
             buddies::buddy_toggle_chat,
             buddies::buddy_open_chat,
             buddies::buddy_request_chat,
+            buddies::buddy_take_handoff,
+            companion_click::companion_hit_regions,
+            chess_loop::stop_chess_loop,
             buddies::buddy_chat_hide,
             buddies::buddy_chat_info,
             buddies::buddy_chain_set,
@@ -447,6 +459,7 @@ pub fn run() {
         .expect("error while building Sidekix")
         .run(|_app_handle, event| {
             if matches!(event, tauri::RunEvent::Exit) {
+                chess_loop::stop_active();
                 acp_cli::shutdown_warm_session_sync();
             }
         });
@@ -1340,6 +1353,7 @@ fn apply_login(app: &tauri::AppHandle, enabled: bool) {
 
 fn exit_app(app: &tauri::AppHandle) {
     app.state::<AppState>().quitting.store(true, Ordering::SeqCst);
+    chess_loop::stop_active();
     acp_cli::shutdown_warm_session_sync();
     app.exit(0);
 }

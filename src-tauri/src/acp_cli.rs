@@ -181,8 +181,8 @@ impl WarmSession {
 /// Phase 2: per-provider warm session pool. Each `(flavor, resolved binary, args)`
 /// key keeps its own warm process, so switching providers — or two Desktop Crew
 /// companions on different providers — never kills each other's sessions.
-/// (flavor, binary, launch args, Grok reasoning-effort profile or "" for other flavors).
-type PoolKey = (ProviderFlavor, PathBuf, Vec<String>, String);
+/// (flavor, binary, launch args, Grok reasoning-effort profile, optional Web-linked owner for sidekix_web MCP).
+type PoolKey = (ProviderFlavor, PathBuf, Vec<String>, String, Option<String>);
 
 struct PoolEntry {
     session: Arc<TokioMutex<WarmSession>>,
@@ -328,18 +328,31 @@ impl WarmAcpManager {
         let cwd = host.workspace();
         let _ = std::fs::create_dir_all(&cwd);
         let idle_timeout = Duration::from_secs(settings.cli_idle_timeout_secs.clamp(30, 86_400));
-        let key: PoolKey = (flavor, binary_path.clone(), launch_args.clone(), effort.clone());
+        let owner = crate::buddies::chat_for_request(host.request_id());
+        let mcp_owner = if flavor == ProviderFlavor::Grok && crate::cdp::web_link_status(&owner).linked {
+            Some(owner)
+        } else {
+            None
+        };
+        let key: PoolKey = (
+            flavor,
+            binary_path.clone(),
+            launch_args.clone(),
+            effort.clone(),
+            mcp_owner.clone(),
+        );
 
         let target_gen = self.current_generation();
         let entry_session = {
             let mut pool = self.pool.lock().await;
-            // Drop dead sessions, stale-generation sessions, and sessions whose binary/cwd changed.
+            // Drop dead sessions, stale-generation sessions, and sessions for the SAME owner whose binary/cwd changed.
+            // Never evict another Web-linked sidekick's session so 4+ parallel sidekicks stay warm simultaneously.
             let mut stale = Vec::new();
             for (k, e) in pool.iter() {
                 let mut sess = e.session.lock().await;
                 let dead = !sess.is_alive();
                 let stale_gen = sess.generation != target_gen;
-                let moved = k.0 == flavor && (k != &key || sess.cwd != cwd);
+                let moved = k.0 == flavor && k.4 == key.4 && (k != &key || sess.cwd != cwd);
                 if dead || stale_gen || moved {
                     sess.shutdown().await;
                     stale.push(k.clone());
@@ -351,9 +364,17 @@ impl WarmAcpManager {
             let was_empty = pool.is_empty();
             if !pool.contains_key(&key) {
                 host.status(&format!("Starting {label} session…"));
-                let mut spawned =
-                    spawn_and_initialize(flavor, &launch_args, &binary_path, &cwd, idle_timeout, host, &effort)
-                        .await?;
+                let mut spawned = spawn_and_initialize(
+                    flavor,
+                    &launch_args,
+                    &binary_path,
+                    &cwd,
+                    idle_timeout,
+                    host,
+                    &effort,
+                    mcp_owner.as_deref(),
+                )
+                .await?;
                 spawned.generation = target_gen;
                 let meta = WarmMeta {
                     pid: spawned.pid,
@@ -391,7 +412,16 @@ impl WarmAcpManager {
         let mut sess_guard = entry_session.lock().await;
         let sess = &mut *sess_guard;
         let is_first_turn = sess.turns_completed == 0;
-        let prompt_text = build_prompt(settings, history, research, context, is_first_turn);
+        let owner = crate::buddies::chat_for_request(host.request_id());
+        let web_note = crate::cdp::prompt_status_note(&owner);
+        let prompt_text = build_prompt(
+            settings,
+            history,
+            research,
+            context,
+            is_first_turn,
+            if web_note.is_empty() { None } else { Some(web_note.as_str()) },
+        );
 
         let result = run_prompt_turn(sess, &prompt_text, host).await;
         match result {
@@ -807,6 +837,7 @@ async fn spawn_and_initialize(
     idle_timeout: Duration,
     host: &dyn Host,
     effort: &str,
+    mcp_owner: Option<&str>,
 ) -> Result<WarmSession, CliError> {
     let mut cmd = Command::new(binary_path);
     cmd.args(launch_args);
@@ -971,7 +1002,24 @@ async fn spawn_and_initialize(
         }
     }
 
-    // 3. ACP session/new
+    // 3. ACP session/new (attach target-bound sidekix_web MCP bridge for Web-linked owners)
+    let mut mcp_servers: Vec<Value> = Vec::new();
+    if let Some(owner) = mcp_owner {
+        match crate::cdp_mcp::ensure_started().await {
+            Ok(ep) => {
+                host.log(&format!(
+                    "acp_cli: attaching sidekix_web MCP bridge for owner={owner} on 127.0.0.1:{}",
+                    ep.port
+                ));
+                mcp_servers.push(ep.acp_server_entry(owner));
+            }
+            Err(err) => {
+                host.log(&format!(
+                    "acp_cli: could not start sidekix_web MCP bridge for owner={owner}: {err}"
+                ));
+            }
+        }
+    }
     let new_id = sess.next_id();
     let new_req = json!({
         "jsonrpc": "2.0",
@@ -979,7 +1027,7 @@ async fn spawn_and_initialize(
         "method": "session/new",
         "params": {
             "cwd": cwd.to_string_lossy(),
-            "mcpServers": [],
+            "mcpServers": mcp_servers,
         }
     });
     if let Err(err) = sess.send_json(&new_req).await {
@@ -1371,6 +1419,7 @@ fn build_prompt(
     research: bool,
     context: &[ContextFile],
     include_preamble: bool,
+    web_link_note: Option<&str>,
 ) -> String {
     let mut out = String::new();
     if include_preamble {
@@ -1391,6 +1440,9 @@ fn build_prompt(
         }
         if research {
             out.push_str("\nProvide a well-researched, sourced answer when appropriate.");
+        }
+        if let Some(note) = web_link_note.filter(|s| !s.trim().is_empty()) {
+            out.push_str(note);
         }
         out.push_str("\n\n");
     }

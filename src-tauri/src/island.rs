@@ -318,10 +318,13 @@ pub fn skin_default_meta(skin: &str, grokbot_color: Option<&str>) -> (String, St
         "grok-orange" => ("Grok Orange".into(), "#f97316".into()),
         "grok-pink" => ("Grok Pink".into(), "#f472b6".into()),
         "grok-purple" => ("Grok Purple".into(), "#a855f7".into()),
-        "tama" => ("Tama".into(), "#fbbf24".into()),
-        "visi" => ("Visi".into(), "#22d3ee".into()),
-        "tension" => ("Tension".into(), "#f43f5e".into()),
-        "wink-beats" | "wink-cat" | "wink-crown" => ("Wink".into(), "#f4f4f6".into()),
+        // Tama's real art is a soft light-blue fluffy orb (was a yellow #fbbf24 fallback).
+        "tama" => ("Tama".into(), "#a9d4f5".into()),
+        "visi" => ("Visi".into(), "#4f7fe8".into()),
+        "tension" => ("Tension".into(), "#8cc63f".into()),
+        "wink-beats" => ("Wink".into(), "#f472b6".into()),
+        "wink-cat" => ("Wink".into(), "#fb923c".into()),
+        "wink-crown" => ("Crown".into(), "#3b6fe0".into()),
         "fluffy" => ("Fluffy".into(), "#e879f9".into()),
         "cat-obsidian" => ("Obsidian Cat".into(), "#e9b53a".into()),
         "cat-tabby" => ("Ginger Cat".into(), "#f97316".into()),
@@ -1527,6 +1530,9 @@ pub fn buddy_set_active_with_meta(
 /// Remove a buddy from the active Dynamic Island list.
 pub fn buddy_clear(app: &AppHandle, id: &str) {
     let clean_id = if id.trim().is_empty() { "main" } else { id.trim() };
+    if clean_id == crate::chess_loop::ISLAND_BUDDY_ID {
+        crate::chess_loop::stop_active();
+    }
     let removed = {
         let mut guard = STORE.lock().expect("island store");
         let before = guard.state.active_buddies.len();
@@ -1800,6 +1806,22 @@ pub fn island_open_buddy(app: AppHandle, buddy_id: String) {
     } else {
         buddy_id.trim().to_string()
     };
+
+    if target == crate::chess_loop::ISLAND_BUDDY_ID {
+        crate::chess_loop::stop_with_app(&app);
+        {
+            let mut guard = STORE.lock().expect("island store");
+            guard.state.expanded = false;
+            guard.state.hover_expanded = false;
+            guard.click_expanded = false;
+            guard.pinned = false;
+            guard.collapse_cooldown_until =
+                Some(Instant::now() + Duration::from_millis(COLLAPSE_COOLDOWN_MS));
+            guard.hit_rect = Some(compute_default_hit_rect(&guard.state, &guard.geometry));
+        }
+        sync_window_and_emit(&app, false);
+        return;
+    }
 
     if crate::buddies::is_buddy(&target) {
         if let Some(win) = app.get_webview_window(&target) {

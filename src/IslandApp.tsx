@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useRef, useState } from "react";
+import "./islandFloating.css";
 import { listen } from "@tauri-apps/api/event";
 import {
   searchMessages,
@@ -36,7 +37,7 @@ function islandCharacterStill(skin: string): string | undefined {
 }
 
 const DEFAULT_CANVAS_WIDTH = 560;
-const DEFAULT_CANVAS_HEIGHT = 340;
+const DEFAULT_CANVAS_HEIGHT = 388;
 
 type IslandEnergyMode =
   | "idle"
@@ -639,11 +640,10 @@ export function IslandApp() {
   );
 
   const isHiddenIdle =
-    snap?.state.idleMode === "hidden" &&
     !expanded &&
     status === "idle" &&
     activeBuddies.length === 0 &&
-    !mediaPlaying;
+    !snap?.state.working;
 
   const pinned = searchFocused || query.trim().length > 0 || dropActive;
 
@@ -720,12 +720,12 @@ export function IslandApp() {
   useEffect(() => {
     if (!enabled) return;
     const x = Math.round((canvasWidth - capsuleDims.width) / 2);
-    const y = hasNotch ? 0 : 6;
+    const y = (hasNotch ? notchHeight : 32) + 11;
     void islandSetHitRect(
       { x, y, width: capsuleDims.width, height: capsuleDims.height },
       pinned,
     ).catch(() => undefined);
-  }, [enabled, canvasWidth, capsuleDims.width, capsuleDims.height, hasNotch, pinned]);
+  }, [enabled, canvasWidth, capsuleDims.width, capsuleDims.height, hasNotch, notchHeight, pinned]);
 
   const handleCompactClick = () => {
     if (!snap) return;
@@ -780,8 +780,12 @@ export function IslandApp() {
 
   return (
     <div
-      className={`island-canvas${hasNotch ? " has-notch" : " no-notch"}`}
-      style={{ width: `${canvasWidth}px`, height: `${canvasHeight}px` }}
+      className={`island-canvas is-floating${hasNotch ? " has-notch" : " no-notch"}`}
+      style={{
+        width: `${canvasWidth}px`,
+        height: `${canvasHeight}px`,
+        ["--island-float-top" as string]: `${(hasNotch ? notchHeight : 32) + 11}px`,
+      }}
     >
       <div
         className={`island-capsule-wrap is-${status}${expanded ? " is-expanded" : ""}${peekActive ? " is-peeking" : ""}${isHiddenIdle ? " is-hidden-idle" : ""}${dropActive ? " is-drop" : ""}`}

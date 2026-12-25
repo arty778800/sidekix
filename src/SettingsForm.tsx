@@ -1,5 +1,6 @@
 import { prettyShortcutText } from "./abilities";
-import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent, type KeyboardEvent as ReactKeyboardEvent, type ReactNode } from "react";
+import { invoke } from "@tauri-apps/api/core";
 import OrbSwitch from "@/components/orb/OrbSwitch";
 import { openUrl } from "@tauri-apps/plugin-opener";
 import { listen } from "@tauri-apps/api/event";
@@ -55,22 +56,21 @@ import { PermissionsTab } from "./PermissionsTab";
 import { InstantActionsSettings } from "./components/InstantActionsSettings";
 import { ConnectorsTab } from "./ConnectorsTab";
 import type { Ability } from "./abilities";
+import { CollapsibleSection, SettingsGroup, SettingsIcon } from "./components/settings/SettingsPrimitives";
+import {
+  NAV_GROUPS,
+  NAV_ITEMS,
+  normalizePageId,
+  searchSettings,
+  type SettingsPageId,
+  type SettingsSectionId as ImportedSettingsSectionId,
+} from "./components/settings/settingsIndex";
+import { useFlamePrefs, type FlameStyle } from "./components/effects/flamePrefs";
+import "./styles/settings.css";
 
 const CONSOLE_URL = "https://console.x.ai/";
 
-type SectionId = "account" | "voice" | "companion" | "about" | "shortcuts" | "instant" | "permissions" | "connectors" | "advanced";
-
-const SECTIONS: { id: SectionId; title: string; hint: string }[] = [
-  { id: "account", title: "Account", hint: "Your xAI API key and the Grok model Sidekix talks to." },
-  { id: "voice", title: "Voice", hint: "How you talk to Sidekix and how it answers out loud." },
-  { id: "companion", title: "Companion", hint: "Pick who sits on your desktop and how big they are." },
-  { id: "about", title: "About me", hint: "What Grok should know about you." },
-  { id: "shortcuts", title: "Actions & Shortcuts", hint: "Everything Sidekix can do, with its shortcut. Click a shortcut and press the new keys. Changes apply right away." },
-  { id: "instant", title: "Instant Actions", hint: "Zero-token shortcuts that run locally in milliseconds. Click a badge to switch between Instant, Ask first, or AI." },
-  { id: "permissions", title: "Permissions", hint: "What Grok may read, write and replace on your PC, and which tools it gets." },
-  { id: "connectors", title: "Connectors", hint: "MCP servers that give Grok more tools, and when Grok must ask before using them." },
-  { id: "advanced", title: "Advanced", hint: "Occasional options." },
-];
+type SectionId = ImportedSettingsSectionId;
 
 const MODELS: { id: string; label: string }[] = [
   { id: "grok-4.7", label: "grok-4.7 (default)" },
@@ -365,10 +365,73 @@ function BackupModelsEditor({
 
 export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: SettingsFormProps) {
   const [settings, setSettings] = useState<Settings | null>(null);
-  const [section, setSection] = useState<SectionId>(initialSection ?? "account");
+  const [flamePrefs, setFlamePrefs] = useFlamePrefs();
+  const [savedSnapshot, setSavedSnapshot] = useState<Settings | null>(null);
+  const [section, setSection] = useState<SettingsPageId>(normalizePageId(initialSection ?? "companion"));
+  const [searchQuery, setSearchQuery] = useState("");
+  const [searchIdx, setSearchIdx] = useState(0);
+  const [openDisclosures, setOpenDisclosures] = useState<Set<string>>(() => new Set());
+  const [missingPermsCount, setMissingPermsCount] = useState(0);
+  const searchInputRef = useRef<HTMLInputElement | null>(null);
+  const scrollRef = useRef<HTMLDivElement | null>(null);
+  const pendingJumpRef = useRef<string | null>(initialSection === "about" ? "about-me" : null);
+
+  const jumpToSetting = useCallback((page: SettingsPageId, targetId: string, disclosureId?: string) => {
+    setSection(page);
+    if (disclosureId) {
+      setOpenDisclosures((prev) => {
+        if (prev.has(disclosureId)) return prev;
+        const next = new Set(prev);
+        next.add(disclosureId);
+        return next;
+      });
+    }
+    pendingJumpRef.current = targetId;
+  }, []);
+
   useEffect(() => {
-    if (initialSection) setSection(initialSection);
-  }, [initialSection]);
+    if (!initialSection) return;
+    if (initialSection === "about") {
+      jumpToSetting("companion", "about-me");
+    } else {
+      setSection(normalizePageId(initialSection));
+    }
+  }, [initialSection, jumpToSetting]);
+
+  useEffect(() => {
+    const targetId = pendingJumpRef.current;
+    if (!targetId) return;
+    const timer = window.setTimeout(() => {
+      const container = scrollRef.current;
+      if (!container) return;
+      const sel = '[data-setting-id="' + targetId + '"], #' + CSS.escape(targetId);
+      const el = container.querySelector<HTMLElement>(sel);
+      if (el) {
+        el.scrollIntoView({ behavior: "smooth", block: "center" });
+        el.classList.remove("sx-flash-highlight");
+        void el.offsetWidth;
+        el.classList.add("sx-flash-highlight");
+        window.setTimeout(() => el.classList.remove("sx-flash-highlight"), 1500);
+      }
+      pendingJumpRef.current = null;
+    }, 60);
+    return () => window.clearTimeout(timer);
+  }, [section, openDisclosures]);
+
+  useEffect(() => {
+    let alive = true;
+    invoke<{ screenRecording?: string; accessibility?: string; microphone?: string; appManagement?: string }>("macos_permission_status")
+      .then((st) => {
+        if (!alive || !st) return;
+        const vals = [st.screenRecording, st.accessibility, st.microphone, st.appManagement].filter(Boolean);
+        setMissingPermsCount(vals.filter((v) => v !== "granted").length);
+      })
+      .catch(() => undefined);
+    return () => { alive = false; };
+  }, [section]);
+
+  const searchHits = useMemo(() => searchSettings(searchQuery), [searchQuery]);
+  useEffect(() => { setSearchIdx(0); }, [searchQuery]);
   const [showKey, setShowKey] = useState(false);
   const [cliStatus, setCliStatus] = useState<CliAuthStatus | null>(null);
   const [cliBusy, setCliBusy] = useState<"status" | "login" | "restart" | null>(null);
@@ -425,7 +488,7 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
     let alive = true;
     getSettings()
       .then((loaded) => {
-        if (alive) setSettings(loaded);
+        if (alive) { setSettings(loaded); setSavedSnapshot(loaded); }
       })
       .catch((err: unknown) => {
         if (alive) setError(errorText(err));
@@ -447,7 +510,7 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
     patch({ muted });
     void getSettings()
       .then((saved) => saveSettings({ ...saved, muted }))
-      .then((saved) => onSaved(saved))
+      .then((saved) => { setSavedSnapshot((prev) => (prev ? { ...prev, muted: saved.muted } : saved)); onSaved(saved); })
       .catch((err: unknown) => setError(errorText(err)));
   }
 
@@ -463,6 +526,7 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
     try {
       const saved = await saveSettings(settings);
       setSettings(saved);
+      setSavedSnapshot(saved);
       onSaved(saved);
       setStatus("Saved.");
     } catch (err) {
@@ -470,11 +534,42 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
     }
   }
 
+  const current = NAV_ITEMS.find((item) => item.id === section) ?? NAV_ITEMS[0];
+  const isDirty = Boolean(settings && savedSnapshot && JSON.stringify(settings) !== JSON.stringify(savedSnapshot));
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const inEditable = target && (target.tagName === "INPUT" || target.tagName === "TEXTAREA" || target.tagName === "SELECT" || target.isContentEditable);
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "f") {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+        searchInputRef.current?.select();
+      } else if (!inEditable && e.key === "/" && !e.metaKey && !e.ctrlKey && !e.altKey) {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === "s" && isDirty && !current.autoSaves) {
+        e.preventDefault();
+        if (settings) {
+          void saveSettings(settings).then((saved) => { setSettings(saved); setSavedSnapshot(saved); onSaved(saved); setStatus("Saved."); setError(""); }).catch((err: unknown) => setError(errorText(err)));
+        }
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [isDirty, current.autoSaves, settings, onSaved]);
+
   if (!settings) {
     return <p className="hint">{error || "Loading settings…"}</p>;
   }
 
-  const current = SECTIONS.find((item) => item.id === section) ?? SECTIONS[0];
+  const onSearchKeyDown = (e: ReactKeyboardEvent<HTMLInputElement>) => {
+    if (e.key === "Escape") { setSearchQuery(""); searchInputRef.current?.blur(); return; }
+    if (searchHits.length === 0) return;
+    if (e.key === "ArrowDown") { e.preventDefault(); setSearchIdx((i) => (i + 1) % searchHits.length); }
+    else if (e.key === "ArrowUp") { e.preventDefault(); setSearchIdx((i) => (i - 1 + searchHits.length) % searchHits.length); }
+    else if (e.key === "Enter") { e.preventDefault(); const hit = searchHits[searchIdx] ?? searchHits[0]; if (hit) { jumpToSetting(hit.page, hit.id, hit.disclosureId); setSearchQuery(""); } }
+  };
 
   const selectedCharacter = characterById(settings.skin || DEFAULT_CHARACTER);
   const visiLook = isVisiFigure(settings.visiFigure) ? settings.visiFigure : DEFAULT_VISI_FIGURE;
@@ -496,31 +591,59 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
   };
   const pickerCharacters = CHARACTERS.filter((c) => !HIDDEN_GROKBOT_IDS.has(c.id));
   return (
-    <form className="settings settings-shell" onSubmit={onSave}>
-      <nav className="settings-nav" aria-label="Settings sections">
-        {SECTIONS.map((item) => (
-          <button
-            key={item.id}
-            type="button"
-            className={`settings-nav-item orb-plain${section === item.id ? " is-active" : ""}`}
-            aria-current={section === item.id ? "page" : undefined}
-            onClick={() => setSection(item.id)}
-          >
-            {item.title}
-          </button>
-        ))}
-      </nav>
-
-      <div className="settings-main">
-        <div className="settings-scroll">
-          <header className="settings-head">
-            <h2>{current.title}</h2>
-            <p className="set-hint">{current.hint}</p>
-          </header>
-
+    <form className="settings sx-shell" onSubmit={onSave}>
+      <aside className="sx-sidebar" aria-label="Settings navigation">
+        <div className="sx-search-wrap">
+          <span className="sx-search-icon"><SettingsIcon name="search" size={14} /></span>
+          <input ref={searchInputRef} type="text" className="sx-search-input" placeholder="Search settings…" aria-label="Search settings" value={searchQuery} onChange={(e) => setSearchQuery(e.target.value)} onKeyDown={onSearchKeyDown} />
+          {searchQuery ? (
+            <button type="button" className="sx-search-clear orb-plain" aria-label="Clear search" onClick={() => { setSearchQuery(""); searchInputRef.current?.focus(); }}><SettingsIcon name="close" size={12} /></button>
+          ) : (<kbd className="sx-search-kbd">⌘F</kbd>)}
+        </div>
+        {searchQuery.trim() ? (
+          <div className="sx-search-results" role="listbox" aria-label="Matching settings">
+            {searchHits.length === 0 ? (
+              <div className="sx-search-empty"><span>No settings matching “{searchQuery.trim()}”.</span><button type="button" onClick={() => setSearchQuery("")}>Clear search</button></div>
+            ) : searchHits.map((hit, idx) => {
+              const pageMeta = NAV_ITEMS.find((n) => n.id === hit.page);
+              return (
+                <button key={hit.id} type="button" role="option" aria-selected={idx === searchIdx} className={"sx-search-hit orb-plain" + (idx === searchIdx ? " is-selected" : "")} onMouseEnter={() => setSearchIdx(idx)} onClick={() => { jumpToSetting(hit.page, hit.id, hit.disclosureId); setSearchQuery(""); }}>
+                  <span className="sx-search-hit-top"><span className="sx-search-hit-title">{hit.title}</span><span className="sx-search-hit-page">{pageMeta?.shortTitle ?? hit.page}</span></span>
+                  <span className="sx-search-hit-desc">{hit.description}</span>
+                </button>
+              );
+            })}
+          </div>
+        ) : (
+          <nav className="sx-nav-scroll" aria-label="Settings sections">
+            {NAV_GROUPS.map((group) => (
+              <div key={group} className="sx-nav-group">
+                <div className="sx-nav-group-label">{group}</div>
+                {NAV_ITEMS.filter((item) => item.group === group).map((item) => {
+                  const badge = item.id === "permissions" && missingPermsCount > 0 ? missingPermsCount : null;
+                  return (
+                    <button key={item.id} type="button" className={"sx-nav-item orb-plain" + (section === item.id ? " is-active" : "")} aria-current={section === item.id ? "page" : undefined} onClick={() => setSection(item.id)}>
+                      <span className="sx-nav-item-icon"><SettingsIcon name={item.icon} size={15} /></span>
+                      <span className="sx-nav-item-label">{item.title}</span>
+                      {badge !== null && <span className="sx-nav-badge" title={badge + " macOS permission(s) need attention"}>{badge}</span>}
+                    </button>
+                  );
+                })}
+              </div>
+            ))}
+          </nav>
+        )}
+      </aside>
+      <div className="sx-main">
+        <header className="sx-header">
+          <div className="sx-header-text"><h2>{current.title}</h2><p>{current.hint}</p></div>
+          {current.autoSaves ? (<span className="sx-autosave-pill"><SettingsIcon name="check" size={12} />Auto-saved</span>) : !isDirty ? (<span className="sx-autosave-pill is-muted">All saved</span>) : null}
+        </header>
+        <div className="sx-scroll" ref={scrollRef}>
+          <div className="sx-column">
           {section === "account" && (
             <div className="set-card">
-              <fieldset className="provider-mode-fieldset">
+              <fieldset className="provider-mode-fieldset" data-setting-id="provider-mode">
                 <legend className="set-label">Provider mode</legend>
                 <p className="set-hint">Choose how Sidekix connects to Grok. Direct API key stays the default.</p>
                 <div className="provider-mode-grid" role="radiogroup" aria-label="Provider mode">
@@ -741,6 +864,7 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                   >
                     Auto-fallback to API key
                   </SettingSwitch>
+                  <CollapsibleSection id="cli-advanced" title="CLI binary & custom arguments" description="Override executable path or pass custom ACP flags." forceOpen={openDisclosures.has("cli-advanced")}><div data-setting-id="cli-advanced">
                   <Field
                     id="cli-binary-path"
                     label={`${selectedFlavorMeta.short} binary path (optional)`}
@@ -786,12 +910,13 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                       />
                     </Field>
                   )}
+                  </div></CollapsibleSection>
                   <p className="set-hint">Voice (STT/TTS) still uses your xAI API key for now.</p>
                 </div>
               )}
 
               {selectedProviderMode === "local" ? (
-                <LocalModelSettings settings={settings} patch={patch} />
+                <div data-setting-id="local-model"><LocalModelSettings settings={settings} patch={patch} /></div>
               ) : (
                 <>
                   <Field
@@ -872,7 +997,8 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
           )}
 
           {section === "companion" && (
-            <div className="set-card">
+            <>
+              <SettingsGroup id="character-picker" title="Character" description="Choose who sits on your desktop and in the Dynamic Island.">
               <fieldset className="character-picker">
                 <legend className="set-label">Character</legend>
                 <p className="set-hint">Who sits on your desktop.</p>
@@ -896,7 +1022,8 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                   ))}
                 </div>
               </fieldset>
-              <DesktopCrew selected={selectedCharacter.id} />
+              </SettingsGroup>
+              <CollapsibleSection id="character-customize" title={"Customize " + selectedCharacter.name} description="Colors, 3D mods, sounds, moods, and live previews." forceOpen={openDisclosures.has("character-customize")}><div data-setting-id="character-customize">
               {isModdableGrokBot(selectedCharacter.id) && (
                 <fieldset className="character-picker">
                   <legend className="set-label">Color</legend>
@@ -1133,7 +1260,34 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                   </div>
                 </fieldset>
               )}
-              <MeldSetting settings={settings} patch={patch} />
+              </div></CollapsibleSection>
+              <SettingsGroup id="desktop-crew" title="Desktop & Notch" description="Crew, window melding, Dynamic Island strip, size, motion, and ambient glass.">
+              <DesktopCrew selected={selectedCharacter.id} />
+              <div data-setting-id="meld-setting"><MeldSetting settings={settings} patch={patch} /></div>
+              <div data-setting-id="flame-aura">
+                <SettingSwitch
+                  id="flame-aura"
+                  checked={flamePrefs.enabled}
+                  onChange={(checked) => setFlamePrefs({ enabled: checked })}
+                  hint="Volumetric WebGL plasma fire around Grok Bot that reacts to motion and voice. Saves automatically."
+                >
+                  Volumetric Flame Aura (Grok Bot)
+                </SettingSwitch>
+                {flamePrefs.enabled && (
+                  <Field id="flame-style" label="Flame palette" hint="Recon matches electric-blue corona into magenta and gold.">
+                    <select
+                      id="flame-style"
+                      className="set-select"
+                      value={flamePrefs.style}
+                      onChange={(e) => setFlamePrefs({ style: e.target.value as FlameStyle })}
+                    >
+                      <option value="recon">Recon (Blue · Pink · Gold)</option>
+                      <option value="solar">Solar (Crimson · Orange · Gold)</option>
+                      <option value="plasma">Plasma (Cyan · Violet)</option>
+                    </select>
+                  </Field>
+                )}
+              </div>
               <SettingSwitch
                 id="dynamic-island-enabled"
                 checked={settings.dynamicIslandEnabled !== false}
@@ -1219,35 +1373,34 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                   <option value="egg">Halo</option>
                 </select>
               </Field>
-            </div>
-          )}
-
-          {section === "about" && (
-            <div className="set-card">
-              <Field id="about" label="About me" hint="Sent with every message so Grok knows your setup. Clear it if you don't want that.">
-                <textarea
-                  id="about"
-                  rows={10}
-                  aria-describedby="about-hint"
-                  value={settings.aboutMe}
-                  onChange={(event) => patch({ aboutMe: event.target.value })}
-                />
-              </Field>
-            </div>
+              </SettingsGroup>
+              <SettingsGroup id="about-me" title="About you" description="Personal context sent with every message so Grok knows your setup.">
+                <Field id="about" label="About me" hint="Clear it anytime if you don't want it sent.">
+                  <textarea
+                    id="about"
+                    rows={4}
+                    placeholder="Optional. Example: I use Python on macOS, prefer short answers."
+                    value={settings.aboutMe}
+                    onChange={(event) => patch({ aboutMe: event.target.value })}
+                  />
+                </Field>
+              </SettingsGroup>
+            </>
           )}
 
           {section === "shortcuts" && (
             <ActionsEditor abilities={abilities} settings={settings} onChange={(saved) => { setSettings(saved); onSaved(saved); }} />
           )}
 
-          {section === "instant" && <InstantActionsSettings />}
+          {section === "instant" && <InstantActionsSettings openDisclosures={openDisclosures} />}
 
-          {section === "permissions" && <PermissionsTab />}
+          {section === "permissions" && <PermissionsTab openDisclosures={openDisclosures} />}
 
-          {section === "connectors" && <ConnectorsTab />}
+          {section === "connectors" && <div data-setting-id="connectors-mcp"><ConnectorsTab /></div>}
 
           {section === "advanced" && (
-            <div className="set-card">
+            <>
+              <SettingsGroup title="Behavior" description="Startup, fullscreen visibility, and screen-capture helpers.">
               <SettingSwitch
                 id="autohide"
                 checked={settings.autohideFullscreen}
@@ -1277,6 +1430,8 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
               >
                 Offer help when something goes wrong
               </SettingSwitch>
+              </SettingsGroup>
+              <CollapsibleSection id="brain-api" title="Local Brain API" description="Let other local apps on this Mac talk to Grok through Sidekix." badge={settings.brainApi ? ("Port " + (settings.brainPort ?? 7741)) : "Off"} forceOpen={openDisclosures.has("brain-api") || settings.brainApi === true}><div data-setting-id="brain-api">
               <SettingSwitch
                 id="brain-api"
                 checked={settings.brainApi === true}
@@ -1317,47 +1472,27 @@ export function SettingsForm({ onSaved, onCleared, initialSection, abilities }: 
                   </p>
                 </div>
               )}
-              <div className="set-inline-actions">
-                <button
-                  type="button"
-                  onClick={() => {
-                    void clearHistory()
-                      .then(() => {
-                        onCleared();
-                        setStatus("History cleared.");
-                      })
-                      .catch((err: unknown) => setError(errorText(err)));
-                  }}
-                >
-                  Clear history
-                </button>
-                <button type="button" className="danger" onClick={() => void quitApp()}>
-                  Quit Sidekix
-                </button>
+              </div></CollapsibleSection>
+              <SettingsGroup id="danger-zone" title="Danger zone" description="Irreversible or app-level session actions." danger>
+                <div className="set-inline-actions">
+                  <button type="button" onClick={() => { void clearHistory().then(() => { onCleared(); setStatus("History cleared."); }).catch((err: unknown) => setError(errorText(err))); }}>Clear history</button>
+                  <button type="button" className="danger" onClick={() => void quitApp()}>Quit Sidekix</button>
+                </div>
+              </SettingsGroup>
+            </>
+          )}
+          </div>
+        </div>
+        {!current.autoSaves && (isDirty || status || error) && (
+          <div className={"sx-savebar" + (isDirty ? " is-dirty" : "")}>
+            <span className={"sx-savebar-msg" + (error ? " is-error" : isDirty ? " is-dirty" : " is-ok")} role={error ? "alert" : undefined} aria-live="polite">{error || (isDirty ? "You have unsaved changes." : status)}</span>
+            {isDirty && (
+              <div className="sx-savebar-actions">
+                <button type="button" className="sx-btn-ghost" onClick={() => { if (savedSnapshot) setSettings(savedSnapshot); setError(""); setStatus(""); }}>Reset</button>
+                <button type="submit" className="sx-btn-primary">Save changes</button>
               </div>
-            </div>
-          )}
-        </div>
-
-        {section === "instant" && (
-        <div className="settings-actions settings-footer">
-          <span className="instant-autosave-note">Changes save automatically</span>
-        </div>
-        )}
-        {section !== "permissions" && section !== "shortcuts" && section !== "connectors" && section !== "instant" && (
-        <div className="settings-actions settings-footer">
-          <button type="submit">Save</button>
-          {status && (
-            <p className="status" aria-live="polite">
-              {status}
-            </p>
-          )}
-          {error && (
-            <p className="error" role="alert">
-              {error}
-            </p>
-          )}
-        </div>
+            )}
+          </div>
         )}
       </div>
     </form>

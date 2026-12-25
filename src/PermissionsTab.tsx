@@ -8,6 +8,7 @@ import OrbSwitch from "@/components/orb/OrbSwitch";
 import { errorText } from "./api";
 import { TaskPermsSection } from "./TaskPerms";
 import { LearnedAllowsSection } from "./LearnedAllows";
+import { CollapsibleSection } from "./components/settings/SettingsPrimitives";
 
 type ReadRule = "ask" | "allow" | "never";
 type WriteRule = "ask" | "never";
@@ -147,7 +148,7 @@ function MacSystemPermissionsSection({ onError }: { onError: (msg: string) => vo
   };
 
   return (
-    <section className="set-card" aria-labelledby="perm-macos">
+    <section className="set-card" aria-labelledby="perm-macos" data-setting-id="perm-macos">
       <div className="perm-heading-row">
         <h3 id="perm-macos" className="perm-heading">macOS System Permissions</h3>
         <button type="button" onClick={() => void refresh()}>Refresh</button>
@@ -189,7 +190,7 @@ function MacSystemPermissionsSection({ onError }: { onError: (msg: string) => vo
   );
 }
 
-export function PermissionsTab() {
+export function PermissionsTab({ openDisclosures }: { openDisclosures?: Set<string> } = {}) {
   const [view, setView] = useState<PermissionsView | null>(null);
   const [error, setError] = useState("");
 
@@ -216,9 +217,7 @@ export function PermissionsTab() {
   return (
     <div className="perm-tab">
       <MacSystemPermissionsSection onError={setError} />
-      <TaskPermsSection />
-      <LearnedAllowsSection />
-      <section className="set-card" aria-labelledby="perm-ws">
+      <section className="set-card" aria-labelledby="perm-ws" data-setting-id="perm-workspace">
         <h3 id="perm-ws" className="perm-heading">Workspace folder</h3>
         <p className="set-hint">Grok can read and create files here without asking. Relative paths Grok uses start here.</p>
         <div className="perm-folder-row">
@@ -328,7 +327,17 @@ export function PermissionsTab() {
         </div>
       </section>
 
-      <section className="set-card" aria-labelledby="perm-activity">
+      <CollapsibleSection
+        id="perm-overrides"
+        title="Task overrides, learned site allows & recent activity"
+        description="Inspect temporary task approvals, remembered site permissions, and recent audit entries."
+        forceOpen={openDisclosures?.has("perm-overrides")}
+      >
+        <div data-setting-id="perm-overrides">
+          <TaskPermsSection />
+          <LearnedAllowsSection />
+        </div>
+        <section className="set-card" aria-labelledby="perm-activity">
         <div className="perm-heading-row">
           <h3 id="perm-activity" className="perm-heading">Recent activity</h3>
           <div className="perm-buttons-inline">
@@ -357,7 +366,18 @@ export function PermissionsTab() {
         )}
       </section>
 
-      <BrowserRules />
+      </CollapsibleSection>
+
+      <CollapsibleSection
+        id="perm-tools"
+        title="Tools & browser automation rules"
+        description="Enable or disable individual Sidekix tools and browser site auto-allow behavior."
+        badge={`${view.tools.filter((t) => t.enabled).length}/${view.tools.length}`}
+        forceOpen={openDisclosures?.has("perm-tools")}
+      >
+        <div data-setting-id="perm-tools">
+          <BrowserRules />
+        </div>
 
       <section className="set-card" aria-labelledby="perm-site">
         <h3 id="perm-site" className="perm-heading">Browser site permissions</h3>
@@ -409,6 +429,8 @@ export function PermissionsTab() {
           </div>
         ))}
       </section>
+
+      </CollapsibleSection>
 
       {error && (
         <p className="error" role="alert">{error}</p>

@@ -5040,10 +5040,10 @@ html.is-peek-morph .app:not(.is-up) .orb-panel[data-laid="1"] {
    The window's bottom edge stays put when the chat opens upward or closes again, so a slot
    placed from the bottom never moves on screen, even if the window repaints before the
    layout variables (--lay-slot-top) catch up. Distance from the window bottom to the slot
-   bottom = below_foot(z) - 28 = 6z - 28 (arrange.rs), the same in both modes. */
+   bottom = below_foot(z) - 28 = 76z - 28 (arrange.rs), the same in both modes. */
 html.slot-anchor-bottom .app:not(.is-menu) .orb-slot {
   top: auto;
-  bottom: calc(6px * var(--companion-scale, 1) - 28px);
+  bottom: calc(76px * var(--companion-scale, 1) - 28px);
 }
 
 

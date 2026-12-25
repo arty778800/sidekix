@@ -36,6 +36,7 @@ mod history;
 mod island;
 mod latch;
 #[cfg(target_os = "macos")]
+mod chrome_user;
 mod macos_win;
 mod markitdown;
 mod local;

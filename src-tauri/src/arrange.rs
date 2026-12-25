@@ -86,15 +86,27 @@ pub fn trigger_above_foot(z: f64) -> f64 {
     (SLOT_FOOT - TRIGGER_TOP) * z
 }
 
-/// Room kept above the foot inside the window (the scaled slot top plus bob), logical px.
+/// Volumetric flame aura collapsed window bounds (at 100% scale: 320x320 CSS px).
+/// Foot sits 244 px from top (sphere center at 196 px -> 4.08R headroom) and 76 px above
+/// bottom (sphere center 124 px from bottom -> 2.58R), so the icy-blue lower corona never clips.
+pub const AURA_W: f64 = 320.0;
+pub const AURA_ABOVE_FOOT: f64 = 244.0;
+pub const AURA_BELOW_FOOT: f64 = 76.0;
+
+/// Room kept above the foot inside the window (PanelBelow), logical px.
 fn above_foot(z: f64) -> f64 {
     (SLOT_FOOT + BOB) * z
+}
+
+/// Room kept above the foot for the collapsed companion window (with volumetric flame headroom).
+pub fn collapsed_above_foot(z: f64) -> f64 {
+    AURA_ABOVE_FOOT * z
 }
 
 /// Room kept below the foot inside the window, logical px. The window may hang over the
 /// taskbar here: it is transparent and click-through outside the companion.
 pub fn below_foot(z: f64) -> f64 {
-    (BOB + 2.0) * z
+    AURA_BELOW_FOOT * z
 }
 
 pub fn arrange(input: Input) -> Layout {
@@ -110,9 +122,10 @@ pub fn arrange(input: Input) -> Layout {
 
     let (win_w, win_h, foot_y, panel) = match input.kind {
         Kind::Collapsed => {
-            let w = companion_w.max(192.0 * z);
-            let h = above_foot(z) + below_foot(z);
-            (w, h, above_foot(z), None)
+            let w = companion_w.max(AURA_W * z);
+            let above = collapsed_above_foot(z);
+            let h = above + below_foot(z);
+            (w, h, above, None)
         }
         Kind::Menu => {
             let side = MENU.max(companion_w);

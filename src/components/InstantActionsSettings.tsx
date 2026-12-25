@@ -1,6 +1,7 @@
 import { useEffect, useMemo, useState, type FormEvent } from "react";
 import { listen } from "@tauri-apps/api/event";
 import OrbSwitch from "@/components/orb/OrbSwitch";
+import { CollapsibleSection } from "./settings/SettingsPrimitives";
 import {
   errorText,
   instantActionsDelete,
@@ -128,7 +129,7 @@ function originBadgeLabel(origin?: string, requiresAuth?: boolean): string | nul
   }
 }
 
-export function InstantActionsSettings() {
+export function InstantActionsSettings({ openDisclosures }: { openDisclosures?: Set<string> } = {}) {
   const [actions, setActions] = useState<InstantAction[]>([]);
   const [stats, setStats] = useState<InstantActionStats | null>(null);
   const [apps, setApps] = useState<DiscoveredApp[]>([]);
@@ -512,56 +513,7 @@ export function InstantActionsSettings() {
         </div>
       </section>
 
-      <section className="set-card instant-chrome-bar" aria-label="Chrome profile">
-        <label>
-          <span>Chrome profile</span>
-          <select
-            value={chromeCustom ? "__custom__" : chromeProfile}
-            onChange={(e) => {
-              const v = e.target.value;
-              if (v === "__custom__") {
-                setChromeCustom(true);
-                setCustomDraft(chromeProfile);
-                return;
-              }
-              setChromeCustom(false);
-              void saveChromeProfile(v);
-            }}
-          >
-            <option value="">Auto (last active)</option>
-            <option value="Default">Default</option>
-            <option value="Profile 1">Profile 1</option>
-            <option value="Profile 2">Profile 2</option>
-            <option value="Profile 3">Profile 3</option>
-            <option value="__custom__">Custom…</option>
-          </select>
-        </label>
-        {chromeCustom && (
-          <span className="instant-chrome-custom">
-            <input
-              type="text"
-              value={customDraft}
-              placeholder="Profile folder, e.g. Profile 4"
-              aria-label="Custom Chrome profile folder"
-              onChange={(e) => setCustomDraft(e.target.value)}
-              onKeyDown={(e) => {
-                if (e.key === "Enter") {
-                  e.preventDefault();
-                  void saveChromeProfile(customDraft);
-                }
-              }}
-            />
-            <button type="button" className="instant-ghost-btn" onClick={() => void saveChromeProfile(customDraft)}>
-              Set
-            </button>
-          </span>
-        )}
-        <p className="instant-chrome-note">
-          If Chrome shows 'Who's using Chrome?', pick your profile here (or uncheck 'Show on startup' inside Chrome).
-        </p>
-      </section>
-
-      <section className="set-card" aria-labelledby="instant-list-heading">
+      <section className="set-card" aria-labelledby="instant-list-heading" data-setting-id="instant-actions-list">
         <div className="instant-toolbar">
           <div>
             <h3 id="instant-list-heading" className="perm-heading">Your Instant Actions</h3>
@@ -796,6 +748,14 @@ export function InstantActionsSettings() {
         )}
       </section>
 
+      <CollapsibleSection
+        id="instant-discovery"
+        title="Recipe Packs & App Discovery"
+        description="Install one-click action packs or scan installed Mac apps for custom packs."
+        badge={recipePacks.length > 0 ? `${recipePacks.length} packs` : undefined}
+        forceOpen={openDisclosures?.has("instant-discovery")}
+      >
+        <div data-setting-id="instant-discovery">
       <section className="set-card" aria-labelledby="instant-recipes-heading">
         <h3 id="instant-recipes-heading" className="perm-heading">Recipe Packs</h3>
         <p className="set-hint">
@@ -982,6 +942,68 @@ export function InstantActionsSettings() {
           </>
         )}
       </section>
+        </div>
+      </CollapsibleSection>
+
+      <CollapsibleSection
+        id="instant-chrome-profile"
+        title="Chrome profile"
+        description="Choose which Chrome profile Instant Actions open links and CDP sessions in."
+        badge={chromeProfile ? chromeProfile : "Default"}
+        forceOpen={openDisclosures?.has("instant-chrome-profile")}
+      >
+        <div data-setting-id="instant-chrome-profile">
+      <section className="set-card instant-chrome-bar" aria-label="Chrome profile">
+        <label>
+          <span>Chrome profile</span>
+          <select
+            value={chromeCustom ? "__custom__" : chromeProfile}
+            onChange={(e) => {
+              const v = e.target.value;
+              if (v === "__custom__") {
+                setChromeCustom(true);
+                setCustomDraft(chromeProfile);
+                return;
+              }
+              setChromeCustom(false);
+              void saveChromeProfile(v);
+            }}
+          >
+            <option value="">Auto (last active)</option>
+            <option value="Default">Default</option>
+            <option value="Profile 1">Profile 1</option>
+            <option value="Profile 2">Profile 2</option>
+            <option value="Profile 3">Profile 3</option>
+            <option value="__custom__">Custom…</option>
+          </select>
+        </label>
+        {chromeCustom && (
+          <span className="instant-chrome-custom">
+            <input
+              type="text"
+              value={customDraft}
+              placeholder="Profile folder, e.g. Profile 4"
+              aria-label="Custom Chrome profile folder"
+              onChange={(e) => setCustomDraft(e.target.value)}
+              onKeyDown={(e) => {
+                if (e.key === "Enter") {
+                  e.preventDefault();
+                  void saveChromeProfile(customDraft);
+                }
+              }}
+            />
+            <button type="button" className="instant-ghost-btn" onClick={() => void saveChromeProfile(customDraft)}>
+              Set
+            </button>
+          </span>
+        )}
+        <p className="instant-chrome-note">
+          If Chrome shows 'Who's using Chrome?', pick your profile here (or uncheck 'Show on startup' inside Chrome).
+        </p>
+      </section>
+
+        </div>
+      </CollapsibleSection>
     </div>
   );
 }

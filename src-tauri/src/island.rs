@@ -28,7 +28,7 @@ pub const ISLAND_LABEL: &str = "island";
 /// Generous padding left/right/bottom ensures the roomy drop-down shelf, active buddy stage,
 /// spring overshoot, concave bezel ears, and soft macOS drop shadows never clip.
 pub const CANVAS_WIDTH: f64 = 560.0;
-pub const CANVAS_HEIGHT: f64 = 340.0;
+pub const CANVAS_HEIGHT: f64 = 388.0;
 
 /// Cursor-proximity geometry & timing constants (logical points / milliseconds).
 pub const PROXIMITY_X_MARGIN: f64 = 56.0;
@@ -553,9 +553,18 @@ pub fn compute_capsule_size(state: &IslandState, geom: &NotchGeometry) -> (f64, 
     }
 }
 
+/// Gap between the bottom of the notch (or a 32 pt top band) and the floating pill.
+pub const FLOAT_GAP: f64 = 11.0;
+
+/// Canvas-local y of the floating pill's top edge, just below the notch.
+pub fn floating_pill_top(geom: &NotchGeometry) -> f64 {
+    let band = if geom.has_notch { geom.notch_height } else { 32.0 };
+    band + FLOAT_GAP
+}
+
 pub fn compute_default_hit_rect(state: &IslandState, geom: &NotchGeometry) -> HitRect {
     let (w, h) = compute_capsule_size(state, geom);
-    let y = if geom.has_notch { 0.0 } else { 6.0 };
+    let y = floating_pill_top(geom);
     HitRect {
         x: ((CANVAS_WIDTH - w) / 2.0).round(),
         y,
@@ -618,17 +627,19 @@ pub fn is_in_expanded_keep_zone(
         || is_in_proximity_entry_zone(geom, mouse_x, mouse_y)
 }
 
+/// Floating pill is shown only while Sidekix is active. Passive media playback does not
+/// reveal it (Halo owns music on the notch). Idle hover on the notch never shows it.
 pub fn should_be_visible(state: &IslandState) -> bool {
     if !state.enabled {
         return false;
     }
-    if state.expanded || state.status != "idle" || !state.active_buddies.is_empty() {
+    if state.expanded || state.hover_expanded {
         return true;
     }
-    if state.media.as_ref().map(|m| m.playing).unwrap_or(false) {
+    if state.status != "idle" || state.working || !state.active_buddies.is_empty() {
         return true;
     }
-    state.idle_mode != "hidden"
+    false
 }
 
 /// Parse JSON emitted by our read-only macOS Now Playing AppleScript probe.
@@ -947,7 +958,8 @@ if application "Google Chrome" is running then
 end if
 return "NONE"
 "#;
-            if let Some(out) = run_osascript_with_timeout(chrome_script, Duration::from_millis(1200)) {
+            let _ = chrome_script;
+            if let Some(out) = crate::chrome_user::yt_music_media_json() {
                 if let Some(m) = parse_media_json(&out) {
                     if m.playing {
                         return Some(m);
@@ -958,11 +970,14 @@ return "NONE"
                 }
             }
         }
-
         paused_candidate
     }
 
     pub fn send_media_command(source: &str, action: &str) {
+        if source == "YouTube Music" {
+            let _ = crate::chrome_user::yt_music_command(action);
+            return;
+        }
         let script = match (source, action) {
             ("Music", "prev") => r#"if application "Music" is running then tell application "Music" to previous track"#,
             ("Music", "next") => r#"if application "Music" is running then tell application "Music" to next track"#,
@@ -1230,16 +1245,15 @@ fn spawn_background_loops(app: AppHandle) {
 
             let in_proximity = is_in_proximity_entry_zone(&geom, mx, my);
             let hit_pad = if visible { 8.0 } else { 4.0 };
-            let mut inside_capsule = if visible {
-                hit_rect_contains_screen_point(&geom, rect, mx, my, hit_pad)
-            } else {
-                in_proximity
-            };
+            // Hidden idle pill is fully click-through. Notch proximity must not count as a hit.
+            let mut inside_capsule =
+                visible && hit_rect_contains_screen_point(&geom, rect, mx, my, hit_pad);
+            let dragging_on_pill = dragging_near_notch && inside_capsule;
 
-            // Native Rust-driven cursor-proximity auto-drop-down (with dwell + exit hysteresis).
+            // Expand only when the pointer is on the visible floating pill (not the notch).
             if !expanded {
                 exit_since = None;
-                if !in_cooldown && (in_proximity || inside_capsule || dragging_near_notch) {
+                if visible && !in_cooldown && (inside_capsule || dragging_on_pill) {
                     let started = entry_since.get_or_insert(now_inst);
                     if now_inst.duration_since(*started) >= Duration::from_millis(PROXIMITY_DWELL_MS)
                         || dragging_near_notch
@@ -1274,7 +1288,9 @@ fn spawn_background_loops(app: AppHandle) {
                 }
             } else {
                 entry_since = None;
-                let in_keep = is_in_expanded_keep_zone(&geom, rect, mx, my);
+                // Keep the expanded card open only while the pointer stays on it.
+                // Do not treat the notch proximity band as a keep-open zone.
+                let in_keep = hit_rect_contains_screen_point(&geom, rect, mx, my, EXPANDED_EXIT_MARGIN);
                 if hover_expanded && !pinned && !click_expanded && !dragging_near_notch {
                     if in_keep {
                         exit_since = None;
@@ -1325,7 +1341,7 @@ fn spawn_background_loops(app: AppHandle) {
                 state_changed = true;
             }
 
-            let should_ignore = !(inside_capsule || pinned || dragging_near_notch);
+            let should_ignore = !(visible && (inside_capsule || pinned || dragging_on_pill));
             if last_ignores != Some(should_ignore) {
                 last_ignores = Some(should_ignore);
                 let h = ptr_app.clone();
@@ -1895,7 +1911,44 @@ mod tests {
     }
 
     #[test]
-    fn proximity_entry_and_expanded_keep_zones_match_mba_m5_appkit_coords() {
+    fn floating_pill_sits_below_the_notch() {
+        let geom = mba_m5_geometry();
+        assert_eq!(floating_pill_top(&geom), 43.0);
+        let mut state = IslandState::default();
+        state.status = "working".into();
+        let rect = compute_default_hit_rect(&state, &geom);
+        assert_eq!(rect.y, 43.0);
+        let (x, y) = compute_canvas_origin(&geom);
+        assert_eq!(x, 455.0);
+        // Window stays flush to the top; the pill is offset inside the canvas.
+        assert_eq!(y, 956.0 - CANVAS_HEIGHT);
+    }
+
+    #[test]
+    fn idle_floating_pill_is_hidden_and_ignores_media_and_notch_idle_mode() {
+        let mut state = IslandState::default();
+        state.enabled = true;
+        state.status = "idle".into();
+        state.idle_mode = "notch".into();
+        assert!(!should_be_visible(&state));
+        state.media = Some(IslandMedia {
+            source: "music".into(),
+            title: "Song".into(),
+            artist: String::new(),
+            playing: true,
+        });
+        assert!(!should_be_visible(&state), "passive media must not show the floating pill");
+        state.media = None;
+        state.status = "working".into();
+        assert!(should_be_visible(&state));
+        state.status = "done".into();
+        assert!(should_be_visible(&state));
+        state.status = "idle".into();
+        state.expanded = true;
+        assert!(should_be_visible(&state));
+    }
+
+        fn proximity_entry_and_expanded_keep_zones_match_mba_m5_appkit_coords() {
         let geom = mba_m5_geometry();
         // Top of screen in AppKit is y = 956.0. Notch spans x=[645.5..824.5], y=[924..956].
         // Directly over the eyes inside the notch:

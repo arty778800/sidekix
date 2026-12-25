@@ -7,12 +7,13 @@
 
 import { invoke } from "@tauri-apps/api/core";
 
-/** Where the drawn orb sits inside the 192px window, in CSS pixels. Must match layout.rs. */
-const CENTER = 96;
+/** Where the drawn sphere sits inside the 320px collapsed window, in CSS px at 100% scale. */
+const CENTER_X = 160;
+const CENTER_Y = 196;
 const RADIUS = 62;
 // v0.8.7: lowest visible point of the companion below the foot, plus bob/fly motion pad.
 // Same numbers as layout.rs: slot below the foot 28, motion pad 6, slot drop for big scales.
-const SLOT_ABOVE_FOOT = 152;
+const COLLAPSED_ABOVE_FOOT = 244;
 
 function companionZoom(): number {
   const raw = getComputedStyle(document.documentElement).getPropertyValue("--companion-scale");
@@ -23,13 +24,11 @@ function companionZoom(): number {
 /** Physical px from the window top to the companion's foot (where the drawn companion ends). */
 function companionBottom(dpi: number): number {
   const z = companionZoom();
-  return (SLOT_ABOVE_FOOT + BOB_PAD) * z * dpi;
+  return COLLAPSED_ABOVE_FOOT * z * dpi;
 }
 
 /** v0.8.9: the foot rests this far (logical px) above the taskbar. Same as arrange.rs SEAT_GAP. */
 const SEAT_GAP = 3;
-/** Bob room above the slot top. Same as arrange.rs BOB. */
-const BOB_PAD = 4;
 
 interface Area {
   x: number;
@@ -156,8 +155,9 @@ export async function walkBy(distance: number): Promise<boolean> {
   if (phase !== "rest" || !orbMode) return false;
   bounds = b;
   const s = b.scale;
-  const cx = b.x + CENTER * s;
-  const cy = b.y + CENTER * s;
+  const z = companionZoom();
+  const cx = b.x + CENTER_X * z * s;
+  const cy = b.y + CENTER_Y * z * s;
   const area = areaAt(cx, cy) ?? nearestArea(cx, cy);
   if (!area) return false;
   const target = Math.max(area.x, Math.min(area.x + area.w - b.w, b.x + distance * s));
@@ -421,11 +421,12 @@ function flyFrame(dt: number) {
 
 /** Keep the orb inside the work areas. Returns true when it is resting on a floor. */
 function collide(s: number): boolean {
-  const cx = pos.x + CENTER * s;
-  const cy = pos.y + CENTER * s;
+  const z = companionZoom();
+  const cx = pos.x + CENTER_X * z * s;
+  const cy = pos.y + CENTER_Y * z * s;
   const area = areaAt(cx, cy) ?? nearestArea(cx, cy);
   if (!area) return false;
-  const r = RADIUS * s;
+  const r = RADIUS * z * s;
   const left = cx - r;
   const right = cx + r;
   const top = cy - r;
@@ -623,7 +624,8 @@ export async function setFlyerMode(want: "off" | "idle" | "busy") {
       return;
     }
   }
-  const area = areaAt(b.x + CENTER * s, b.y + CENTER * s) ?? nearestArea(b.x + CENTER * s, b.y + CENTER * s);
+  const z = companionZoom();
+  const area = areaAt(b.x + CENTER_X * z * s, b.y + CENTER_Y * z * s) ?? nearestArea(b.x + CENTER_X * z * s, b.y + CENTER_Y * z * s);
   if (!area) return;
   const home = flyerHome ?? { ...pos };
   flyerHome = { ...home };

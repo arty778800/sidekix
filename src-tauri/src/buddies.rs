@@ -122,20 +122,20 @@ fn crew_area(app: &AppHandle) -> Result<CrewArea, String> {
 /// (arrange.rs, Kind::Collapsed): width max(192z, (180 + 8)z + 4), height (156 + 6)z.
 fn crew_size() -> (f64, f64) {
     let z = layout::zoom();
-    let w = (192.0 * z).max((crate::arrange::SLOT + 2.0 * crate::arrange::BOB) * z + 4.0);
-    let h = ((crate::arrange::SLOT_FOOT + crate::arrange::BOB) + (crate::arrange::BOB + 2.0)) * z;
+    let w = (crate::arrange::AURA_W * z).max((crate::arrange::SLOT + 2.0 * crate::arrange::BOB) * z + 4.0);
+    let h = crate::arrange::collapsed_above_foot(z) + crate::arrange::below_foot(z);
     (w, h)
 }
 
 /// Top of the 180 px slot inside a collapsed window, logical px (arrange.rs slot_top).
 fn crew_slot_top() -> f64 {
-    (crate::arrange::SLOT_FOOT + crate::arrange::BOB) * layout::zoom() - crate::arrange::SLOT_FOOT
+    crate::arrange::collapsed_above_foot(layout::zoom()) - crate::arrange::SLOT_FOOT
 }
 
 /// Window top y (physical px) that seats the foot `SEAT_GAP` above the taskbar, as the main
-/// companion is seated. The foot is (152 + 4)z below the window top when collapsed.
+/// companion is seated. The foot is `collapsed_above_foot(z)` below the window top when collapsed.
 fn seat_y(area: &CrewArea) -> f64 {
-    let foot = (crate::arrange::SLOT_FOOT + crate::arrange::BOB) * layout::zoom() * area.scale;
+    let foot = crate::arrange::collapsed_above_foot(layout::zoom()) * area.scale;
     area.y + area.h - crate::arrange::SEAT_GAP * area.scale - foot
 }
 

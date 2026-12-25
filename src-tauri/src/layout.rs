@@ -8,7 +8,7 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use tauri::{Emitter, LogicalSize, PhysicalPosition, WebviewWindow};
 
 /// Collapsed window. The orb sits in the middle of this square.
-pub const ORB: f64 = 192.0;
+pub const ORB: f64 = crate::arrange::AURA_W;
 /// Open chat window = panel + the room the orb needs. v0.8.3: the panel is
 /// 520x680 by default (was 404x520 in a 420x700 window) and can be resized by
 /// dragging a panel corner; the size lives in Settings (panelWidth/panelHeight).
@@ -79,7 +79,7 @@ pub fn foot_from_bottom() -> f64 {
 pub fn collapsed_size() -> (f64, f64) {
     let z = zoom();
     let w = (ORB * z).max((180.0 + 2.0 * MOTION_PAD) * z + 4.0);
-    let h = (ORB * z).max(foot_from_top() + (SLOT_BELOW_FOOT + MOTION_PAD) * z + 6.0);
+    let h = crate::arrange::collapsed_above_foot(z) + crate::arrange::below_foot(z);
     (w, h)
 }
 
@@ -485,13 +485,13 @@ pub fn rezoom_orb(window: &WebviewWindow, old_zoom: f64) -> Result<(), String> {
     let pos = window.outer_position().map_err(to_err)?;
     let old_size = window.outer_size().map_err(to_err)?;
     let foot_x = pos.x as f64 + old_size.width as f64 / 2.0;
-    // v0.8.5: the foot is at 158 + slot drop (the drop keeps a big companion's top inside).
-    let foot_y = pos.y as f64 + (ORB_FOOT + slot_drop_for(old_zoom)) * scale;
+    // Foot inside the collapsed 320z window sits at collapsed_above_foot(z) from window top.
+    let foot_y = pos.y as f64 + crate::arrange::collapsed_above_foot(old_zoom) * scale;
     let (cw, ch) = collapsed_size();
     let side = (cw * scale).round() as i32;
     let side_h = (ch * scale).round() as i32;
     let x = (foot_x - cw / 2.0 * scale).round() as i32;
-    let y = (foot_y - foot_from_top() * scale).round() as i32;
+    let y = (foot_y - crate::arrange::collapsed_above_foot(zoom()) * scale).round() as i32;
     let (x, y) = clamp_to_monitor(window, x, y, side, side_h)?;
     let y = clamp_companion_bottom(window, WindowMode::Orb, y, side_h);
     set_rect(window, x, y, side, side_h)
@@ -684,8 +684,22 @@ pub fn clamp_collapsed_position(window: &WebviewWindow, x: i32, y: i32) -> (i32,
         return (x, y);
     };
     let w = pos_size.width as i32;
+    clamp_collapsed_coords(x, y, w, (ax, ay, aw, ah), zoom(), scale)
+}
+
+/// Pure coordinate clamp for a collapsed companion window. Keeps the visible companion inside the
+/// work area on all four sides while allowing the transparent flame-aura margin (above and below
+/// the foot) to overhang the screen edges / Dock.
+pub(crate) fn clamp_collapsed_coords(
+    x: i32,
+    y: i32,
+    w: i32,
+    area: (i32, i32, i32, i32),
+    z: f64,
+    scale: f64,
+) -> (i32, i32) {
+    let (ax, ay, aw, ah) = area;
     // Visible companion sides: the slot is 180 wide, centred, plus motion pad.
-    let z = zoom();
     let half = ((90.0 + MOTION_PAD) * z * scale).round() as i32;
     let cx_off = w / 2;
     let mut x = x;
@@ -695,9 +709,10 @@ pub fn clamp_collapsed_position(window: &WebviewWindow, x: i32, y: i32) -> (i32,
     if x + cx_off - half < ax {
         x = ax - cx_off + half;
     }
-    // v0.8.9: the companion's foot may rest on the taskbar (SEAT_GAP above the work-area
-    // bottom) but not sink into it. The window itself may hang over the taskbar.
-    let foot_in = (crate::arrange::SLOT_FOOT + crate::arrange::BOB) * z;
+    // v0.8.9 + flame aura: the companion's foot sits at collapsed_above_foot(z) (244z) from
+    // window top. It may rest on the taskbar/Dock (SEAT_GAP above work-area bottom) but must
+    // never sink below it; the 76z transparent lower-corona padding hangs below the floor.
+    let foot_in = crate::arrange::collapsed_above_foot(z);
     let seat = (ay + ah) as f64 - crate::arrange::SEAT_GAP * scale;
     let mut y = y;
     if y as f64 + foot_in * scale > seat {
@@ -985,4 +1000,32 @@ pub fn seat_collapsed(app: &tauri::AppHandle, window: &WebviewWindow, rest_x: Op
         .unwrap_or(work.x + work.w - margin - cw * dpi / 2.0);
     let foot = (cx, crate::arrange::seat_foot_y(work, dpi));
     place_arranged(app, window, WindowMode::Orb, foot).map(|_| ())
+}
+
+#[cfg(test)]
+mod collapsed_clamp_tests {
+    use super::clamp_collapsed_coords;
+
+    #[test]
+    fn foot_never_drops_below_floor_and_horizontal_stays_pinned() {
+        let area = (0, 50, 2880, 1750);
+        let scale = 2.0;
+        for z in [1.0, 1.1, 1.5] {
+            let w = (crate::arrange::AURA_W * z * scale).round() as i32;
+            let foot_in = crate::arrange::collapsed_above_foot(z);
+            let seat = (area.1 + area.3) as f64 - crate::arrange::SEAT_GAP * scale;
+            let (cx, cy) = clamp_collapsed_coords(1000, 2200, w, area, z, scale);
+            assert_eq!(cx, 1000, "horizontal x must not shift when inside work area");
+            let clamped_foot = cy as f64 + foot_in * scale;
+            assert!(
+                (clamped_foot - seat).abs() <= 1.0,
+                "z={z}: foot {clamped_foot} must rest on seat {seat}"
+            );
+            let win_h = ((crate::arrange::AURA_ABOVE_FOOT + crate::arrange::AURA_BELOW_FOOT) * z * scale).round();
+            assert!(
+                cy as f64 + win_h > (area.1 + area.3) as f64,
+                "z={z}: transparent lower-corona margin should extend below floor"
+            );
+        }
+    }
 }

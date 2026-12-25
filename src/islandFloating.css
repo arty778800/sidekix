@@ -1,0 +1,37 @@
+/* Floating pill below the notch. Loaded only by IslandApp; does not touch styles.css. */
+.island-canvas.is-floating .island-capsule-wrap {
+  margin-top: var(--island-float-top, 43px);
+  border-radius: 999px;
+}
+
+.island-canvas.is-floating .island-capsule {
+  border-radius: 999px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  box-shadow:
+    0 10px 26px rgba(0, 0, 0, 0.42),
+    0 2px 6px rgba(0, 0, 0, 0.28);
+}
+
+.island-canvas.is-floating .island-capsule-wrap.is-expanded,
+.island-canvas.is-floating .island-capsule-wrap.is-expanded .island-capsule {
+  border-radius: 28px;
+}
+
+.island-canvas.is-floating .island-ear {
+  display: none;
+}
+
+.island-canvas.is-floating .island-energy-halo,
+.island-canvas.is-floating .island-energy-rim-clip {
+  border-radius: 999px;
+  -webkit-mask-image: none;
+  mask-image: none;
+}
+
+.island-canvas.is-floating .island-capsule-wrap.is-expanded .island-energy-halo {
+  border-radius: 31px;
+}
+
+.island-canvas.is-floating .island-capsule-wrap.is-expanded .island-energy-rim-clip {
+  border-radius: 30px;
+}

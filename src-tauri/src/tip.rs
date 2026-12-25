@@ -19,7 +19,7 @@ pub struct TipState {
 }
 
 /// Sidekix center and body radius inside the 192 px orb window, in CSS px. Matches layout.rs.
-const ORB_CENTER: f64 = 96.0;
+const ORB_CENTER: f64 = crate::arrange::AURA_ABOVE_FOOT - 48.0;
 const ORB_RADIUS: f64 = 66.0;
 const GAP: f64 = 4.0;
 

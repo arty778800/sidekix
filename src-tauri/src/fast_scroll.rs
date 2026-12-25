@@ -531,11 +531,8 @@ fn find_chrome_window(hwnd: isize) -> Option<i64> {
     let (l, t, r, b) = logical_bounds(hwnd)?;
     let args = [l.to_string(), t.to_string(), r.to_string(), b.to_string()];
     let refs: Vec<&str> = args.iter().map(String::as_str).collect();
-    let out = run_osascript(CHROME_FIND_SCRIPT, &refs).ok()?;
-    if out == "none" || out.is_empty() {
-        return None;
-    }
-    parse_window_id(&out)
+    let _ = (CHROME_FIND_SCRIPT, &refs);
+    crate::chrome_user::find_window_by_bounds(l as f64, t as f64, r as f64, b as f64)
 }
 
 /// Window id from a find script's output: "none" -> None, otherwise the leading integer
@@ -565,8 +562,8 @@ fn find_safari_window(hwnd: isize) -> Option<i64> {
 fn exec_js(target: &JsTarget, js: &str) -> Result<String, String> {
     match target {
         JsTarget::Chrome { window_id } => {
-            let id = window_id.to_string();
-            run_osascript(CHROME_EXEC_SCRIPT, &[&id, js])
+            let _ = CHROME_EXEC_SCRIPT;
+            crate::chrome_user::execute_js_in_window(*window_id, js)
         }
         JsTarget::Safari { window_id } => {
             let id = window_id.to_string();

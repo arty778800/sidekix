@@ -1,0 +1,31 @@
+/* Dedicated Recon Fluid Flame Aura styles — zero edits to protected src/styles.css lines */
+.recon-flame-aura {
+  position: absolute;
+  left: -70px;
+  top: -92px;
+  width: 320px;
+  height: 320px;
+  display: block;
+  background: transparent !important;
+  pointer-events: none;
+  z-index: 0;
+}
+
+.recon-flame-aura-front {
+  position: absolute;
+  left: -70px;
+  top: -92px;
+  width: 320px;
+  height: 320px;
+  display: block;
+  background: transparent !important;
+  pointer-events: none;
+  z-index: 2;
+}
+
+.char-avatar-eyes-overlay {
+  position: absolute;
+  pointer-events: none;
+  z-index: 3;
+  overflow: visible;
+}

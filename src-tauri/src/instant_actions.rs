@@ -2875,10 +2875,9 @@ return "NO_TAB"
 "#
     );
 
-    if let Ok(out) = run_osascript_timeout(&ytm_script, Duration::from_millis(1600)) {
-        if out == "OK" {
-            return Ok(label.to_string());
-        }
+    let _ = &ytm_script;
+    if crate::chrome_user::yt_music_command(action) {
+        return Ok(label.to_string());
     }
 
     if only_ytm {
@@ -3071,20 +3070,7 @@ fn chrome_is_running() -> bool {
 /// Number of normal Chrome browser windows (the "Who's using Chrome?" picker exposes none).
 #[cfg(target_os = "macos")]
 fn chrome_window_count() -> i64 {
-    if !chrome_is_running() {
-        return 0;
-    }
-    run_osascript_timeout(
-        r#"if application "Google Chrome" is running then
-    tell application "Google Chrome" to return (count of windows)
-else
-    return 0
-end if"#,
-        Duration::from_millis(1500),
-    )
-    .ok()
-    .and_then(|o| o.trim().parse::<i64>().ok())
-    .unwrap_or(0)
+    crate::chrome_user::user_chrome_window_count()
 }
 
 #[cfg(target_os = "macos")]
@@ -3336,7 +3322,8 @@ pub async fn execute_action(
     execute active tab of front window javascript "{escaped_js}"
 end tell"#
             );
-            let out = run_osascript_timeout(&script, Duration::from_millis(2500))?;
+            let _ = &script;
+            let out = crate::chrome_user::execute_js_in_front_window(&js)?;
             if out.is_empty() {
                 Ok(format!("Ran {}.", action.title))
             } else {

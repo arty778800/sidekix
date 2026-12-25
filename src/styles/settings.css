@@ -1,0 +1,661 @@
+/* Dedicated Settings UI stylesheet — obsidian glass, hairline groups, zero impact on src/styles.css */
+
+.settings.sx-shell {
+  display: flex;
+  flex-direction: row;
+  gap: 14px;
+  height: 100%;
+  min-height: 0;
+  overflow: hidden;
+  font-size: 13.5px;
+  color: #f4f1ea;
+}
+
+/* ---- Sidebar ---- */
+.sx-sidebar {
+  flex: 0 0 198px;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 10px;
+  border-radius: 14px;
+  background: rgba(13, 12, 22, 0.56);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+}
+
+.sx-search-wrap {
+  position: relative;
+  display: flex;
+  align-items: center;
+}
+
+.sx-search-icon {
+  position: absolute;
+  left: 9px;
+  display: inline-flex;
+  color: rgba(244, 241, 234, 0.45);
+  pointer-events: none;
+}
+
+.sx-search-input {
+  width: 100%;
+  box-sizing: border-box;
+  padding: 6px 26px 6px 28px;
+  border-radius: 9px;
+  border: 1px solid rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: #f4f1ea;
+  font: inherit;
+  font-size: 12.5px;
+  outline: none;
+  transition: border-color 140ms ease, background 140ms ease;
+}
+
+.sx-search-input::placeholder {
+  color: rgba(244, 241, 234, 0.4);
+}
+
+.sx-search-input:focus {
+  border-color: rgba(240, 180, 41, 0.55);
+  background: rgba(255, 255, 255, 0.06);
+}
+
+.sx-search-kbd {
+  position: absolute;
+  right: 7px;
+  padding: 1px 5px;
+  border-radius: 5px;
+  border: 1px solid rgba(255, 255, 255, 0.12);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(244, 241, 234, 0.45);
+  font-size: 10px;
+  font-family: inherit;
+  pointer-events: none;
+}
+
+.sx-search-clear {
+  position: absolute;
+  right: 5px;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 20px;
+  height: 20px;
+  padding: 0;
+  border: 0;
+  border-radius: 6px;
+  background: transparent;
+  color: rgba(244, 241, 234, 0.6);
+  cursor: pointer;
+}
+
+.sx-search-clear:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: #fff;
+}
+
+.sx-nav-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding-right: 2px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.2) transparent;
+}
+
+.sx-nav-group {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+}
+
+.sx-nav-group-label {
+  padding: 2px 8px 4px;
+  font-size: 10.5px;
+  font-weight: 600;
+  letter-spacing: 0.06em;
+  text-transform: uppercase;
+  color: rgba(244, 241, 234, 0.42);
+}
+
+.sx-nav-item {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 0;
+  border-radius: 9px;
+  background: transparent;
+  color: rgba(244, 241, 234, 0.78);
+  font: inherit;
+  font-size: 13px;
+  font-weight: 500;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease, color 120ms ease;
+}
+
+.sx-nav-item:hover {
+  background: rgba(255, 255, 255, 0.07);
+  color: #fff;
+}
+
+.sx-nav-item:focus-visible {
+  outline: 2px solid rgba(240, 180, 41, 0.75);
+  outline-offset: -1px;
+}
+
+.sx-nav-item.is-active {
+  background: rgba(240, 180, 41, 0.14);
+  color: #fff;
+  font-weight: 600;
+  box-shadow: inset 2px 0 0 #f0b429;
+}
+
+.sx-nav-item-icon {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  flex: 0 0 auto;
+  opacity: 0.78;
+}
+
+.sx-nav-item.is-active .sx-nav-item-icon {
+  color: #f0b429;
+  opacity: 1;
+}
+
+.sx-nav-item-label {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.sx-nav-badge {
+  flex: 0 0 auto;
+  min-width: 18px;
+  height: 18px;
+  padding: 0 5px;
+  border-radius: 999px;
+  background: rgba(240, 180, 41, 0.22);
+  border: 1px solid rgba(240, 180, 41, 0.45);
+  color: #fcd34d;
+  font-size: 10.5px;
+  font-weight: 650;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  font-variant-numeric: tabular-nums;
+}
+
+/* ---- Search Results Panel ---- */
+.sx-search-results {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  scrollbar-width: thin;
+}
+
+.sx-search-hit {
+  appearance: none;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  width: 100%;
+  padding: 7px 9px;
+  border: 1px solid transparent;
+  border-radius: 9px;
+  background: transparent;
+  color: #f4f1ea;
+  text-align: left;
+  font: inherit;
+  cursor: pointer;
+}
+
+.sx-search-hit:hover,
+.sx-search-hit.is-selected {
+  background: rgba(255, 255, 255, 0.08);
+  border-color: rgba(240, 180, 41, 0.35);
+}
+
+.sx-search-hit-top {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 6px;
+}
+
+.sx-search-hit-title {
+  font-size: 12.5px;
+  font-weight: 600;
+  color: #fff;
+}
+
+.sx-search-hit-page {
+  font-size: 10.5px;
+  color: rgba(240, 180, 41, 0.85);
+  flex: 0 0 auto;
+}
+
+.sx-search-hit-desc {
+  font-size: 11.5px;
+  color: rgba(244, 241, 234, 0.6);
+  line-height: 1.3;
+}
+
+.sx-search-empty {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 12px 8px;
+  color: rgba(244, 241, 234, 0.6);
+  font-size: 12px;
+}
+
+.sx-search-empty button {
+  padding: 4px 10px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: rgba(255, 255, 255, 0.06);
+  color: #f4f1ea;
+  font-size: 12px;
+  cursor: pointer;
+}
+
+/* ---- Right Main Pane ---- */
+.sx-main {
+  flex: 1;
+  min-width: 0;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+}
+
+.sx-header {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 2px 4px 10px;
+  border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+  margin-bottom: 10px;
+}
+
+.sx-header-text h2 {
+  margin: 0;
+  font-size: 17px;
+  font-weight: 650;
+  letter-spacing: -0.015em;
+  color: #fff;
+}
+
+.sx-header-text p {
+  margin: 3px 0 0;
+  font-size: 12.5px;
+  color: rgba(244, 241, 234, 0.62);
+  line-height: 1.4;
+}
+
+.sx-autosave-pill {
+  flex: 0 0 auto;
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  padding: 4px 9px;
+  border-radius: 999px;
+  border: 1px solid rgba(62, 224, 200, 0.24);
+  background: rgba(62, 224, 200, 0.08);
+  color: #7ee8d8;
+  font-size: 11px;
+  font-weight: 500;
+  white-space: nowrap;
+}
+
+.sx-autosave-pill.is-muted {
+  border-color: rgba(255, 255, 255, 0.1);
+  background: rgba(255, 255, 255, 0.04);
+  color: rgba(244, 241, 234, 0.58);
+}
+
+.sx-scroll {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  padding-right: 4px;
+  scrollbar-width: thin;
+  scrollbar-color: rgba(255, 255, 255, 0.24) transparent;
+}
+
+.sx-column {
+  max-width: 720px;
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  padding-bottom: 12px;
+}
+
+/* ---- Flat Hairline Groups ---- */
+.sx-group {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  scroll-margin-top: 12px;
+}
+
+.sx-group-head {
+  display: flex;
+  align-items: baseline;
+  justify-content: space-between;
+  gap: 10px;
+  padding: 0 2px;
+}
+
+.sx-group-titles {
+  min-width: 0;
+}
+
+.sx-group-title {
+  margin: 0;
+  font-size: 11.5px;
+  font-weight: 650;
+  letter-spacing: 0.055em;
+  text-transform: uppercase;
+  color: rgba(244, 241, 234, 0.58);
+}
+
+.sx-group.is-danger .sx-group-title {
+  color: rgba(255, 160, 152, 0.85);
+}
+
+.sx-group-desc {
+  margin: 2px 0 0;
+  font-size: 12px;
+  color: rgba(244, 241, 234, 0.52);
+}
+
+.sx-group-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border-radius: 13px;
+  background: rgba(13, 12, 22, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+}
+
+.sx-group.is-danger .sx-group-body {
+  background: rgba(56, 16, 20, 0.28);
+  border-color: rgba(255, 120, 110, 0.22);
+}
+
+.sx-group-body > .set-row + .set-row,
+.sx-group-body > .sx-row-wrap + .sx-row-wrap {
+  padding-top: 12px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+/* De-nest legacy .set-card inside flat groups & tabs so there is no card-in-card soup */
+.sx-group-body > .set-card {
+  padding: 0;
+  border: 0;
+  background: transparent;
+  border-radius: 0;
+}
+
+.sx-column .perm-tab .set-card,
+.sx-column .cx-tab .set-card,
+.sx-column .instant-tab .set-card {
+  background: rgba(13, 12, 22, 0.52);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  border-radius: 13px;
+  padding: 14px 16px;
+}
+
+/* ---- Collapsible Disclosures ---- */
+.sx-disclosure {
+  border-radius: 13px;
+  background: rgba(13, 12, 22, 0.44);
+  border: 1px solid rgba(255, 255, 255, 0.08);
+  overflow: hidden;
+  scroll-margin-top: 12px;
+}
+
+.sx-disclosure-trigger {
+  appearance: none;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  width: 100%;
+  padding: 11px 14px;
+  border: 0;
+  background: transparent;
+  color: #f4f1ea;
+  font: inherit;
+  text-align: left;
+  cursor: pointer;
+  transition: background 120ms ease;
+}
+
+.sx-disclosure-trigger:hover {
+  background: rgba(255, 255, 255, 0.04);
+}
+
+.sx-disclosure-chevron {
+  display: inline-flex;
+  color: rgba(244, 241, 234, 0.55);
+  transition: transform 160ms ease;
+}
+
+.sx-disclosure.is-open > .sx-disclosure-trigger .sx-disclosure-chevron {
+  transform: rotate(90deg);
+  color: #f0b429;
+}
+
+.sx-disclosure-text {
+  flex: 1;
+  min-width: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 1px;
+}
+
+.sx-disclosure-title {
+  font-size: 13px;
+  font-weight: 600;
+  color: #f4f1ea;
+}
+
+.sx-disclosure-desc {
+  font-size: 11.5px;
+  color: rgba(244, 241, 234, 0.55);
+}
+
+.sx-disclosure-badge {
+  flex: 0 0 auto;
+  padding: 2px 8px;
+  border-radius: 999px;
+  background: rgba(255, 255, 255, 0.07);
+  color: rgba(244, 241, 234, 0.72);
+  font-size: 11px;
+  font-weight: 600;
+}
+
+.sx-disclosure-body {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 12px 14px 14px;
+  border-top: 1px solid rgba(255, 255, 255, 0.06);
+}
+
+.sx-disclosure-body > .set-card {
+  padding: 0;
+  border: 0;
+  background: transparent;
+}
+
+/* ---- Highlight pulse when jumping from search ---- */
+@keyframes sx-flash-ring {
+  0% {
+    box-shadow: 0 0 0 2px rgba(240, 180, 41, 0.85);
+    background: rgba(240, 180, 41, 0.12);
+  }
+  100% {
+    box-shadow: 0 0 0 0 rgba(240, 180, 41, 0);
+  }
+}
+
+.sx-flash-highlight {
+  border-radius: 10px;
+  animation: sx-flash-ring 1.4s ease-out;
+}
+
+/* ---- Sticky Save Bar ---- */
+.sx-savebar {
+  flex: 0 0 auto;
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 10px;
+  margin-top: 10px;
+  padding: 9px 12px;
+  border-radius: 12px;
+  background: rgba(18, 17, 30, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.1);
+}
+
+.sx-savebar.is-dirty {
+  border-color: rgba(240, 180, 41, 0.42);
+  background: rgba(30, 24, 16, 0.9);
+}
+
+.sx-savebar-msg {
+  min-width: 0;
+  font-size: 12.5px;
+  color: rgba(244, 241, 234, 0.72);
+}
+
+.sx-savebar-msg.is-dirty {
+  color: #fcd34d;
+  font-weight: 500;
+}
+
+.sx-savebar-msg.is-error {
+  color: #ffb4a8;
+}
+
+.sx-savebar-msg.is-ok {
+  color: #7ee8d8;
+}
+
+.sx-savebar-actions {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  flex: 0 0 auto;
+}
+
+.sx-btn-ghost {
+  padding: 6px 11px;
+  border-radius: 8px;
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  background: transparent;
+  color: rgba(244, 241, 234, 0.85);
+  font: inherit;
+  font-size: 12.5px;
+  cursor: pointer;
+}
+
+.sx-btn-ghost:hover {
+  background: rgba(255, 255, 255, 0.08);
+  color: #fff;
+}
+
+.sx-btn-primary {
+  padding: 6px 14px;
+  border-radius: 8px;
+  border: 1px solid rgba(240, 180, 41, 0.65);
+  background: rgba(240, 180, 41, 0.22);
+  color: #fff;
+  font: inherit;
+  font-size: 12.5px;
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.sx-btn-primary:hover {
+  background: rgba(240, 180, 41, 0.34);
+}
+
+/* ---- Compact Responsive Mode (< 580px, e.g. default 520px popover) ---- */
+@container (max-width: 580px) {
+  .settings.sx-shell {
+    flex-direction: column;
+    gap: 10px;
+  }
+
+  .sx-sidebar {
+    flex: 0 0 auto;
+    padding: 8px;
+    gap: 8px;
+  }
+
+  .sx-nav-scroll {
+    flex-direction: row;
+    overflow-x: auto;
+    overflow-y: hidden;
+    gap: 4px;
+    padding-bottom: 2px;
+    scrollbar-width: none;
+  }
+
+  .sx-nav-scroll::-webkit-scrollbar {
+    display: none;
+  }
+
+  .sx-nav-group {
+    flex-direction: row;
+    gap: 4px;
+    align-items: center;
+  }
+
+  .sx-nav-group-label {
+    display: none;
+  }
+
+  .sx-nav-item {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 6px 10px;
+    gap: 6px;
+    font-size: 12.5px;
+  }
+
+  .sx-nav-item.is-active {
+    box-shadow: inset 0 -2px 0 #f0b429;
+  }
+
+  .sx-search-results {
+    max-height: 190px;
+  }
+
+  .sx-header {
+    padding-bottom: 8px;
+    margin-bottom: 8px;
+  }
+}

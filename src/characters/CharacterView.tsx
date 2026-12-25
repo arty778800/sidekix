@@ -11,6 +11,7 @@ import { TensionFigure } from "./TensionFigure";
 import { WinkfoldFigure } from "./WinkfoldFigure";
 import { InokFigure } from "./InokFigure";
 import { CatCompanion } from "../components/orb/CatCompanion";
+import { ReconFlameAura } from "../components/effects/ReconFlameAura";
 import { entryFor, type Character, type Motion, type StateName } from "./registry";
 
 /** Must match layout.rs / companion.ts: where the companion's feet rest in the window. */
@@ -95,16 +96,33 @@ export function CharacterView({ character, state, facing, paused, error = false,
     );
   }
   if (type === "avatar") {
-    if (isModdableGrokBot(character.id) && grokbotMod !== "default") {
-      return (
-        <div className="char-stage" data-state={state}>
-          <GrokBot3DFigure key={character.id} character={character} mod={grokbotMod} state={state} running={running} error={error} />
-        </div>
+    const showFlame = isModdableGrokBot(character.id);
+    const figure =
+      showFlame && grokbotMod !== "default" ? (
+        <GrokBot3DFigure key={character.id} character={character} mod={grokbotMod} state={state} running={running} error={error} />
+      ) : (
+        <AvatarFigure
+          key={character.id}
+          character={character}
+          state={state}
+          running={running}
+          error={error}
+          splitEyesOverlay={false}
+        />
       );
-    }
     return (
       <div className="char-stage" data-state={state}>
-        <AvatarFigure key={character.id} character={character} state={state} running={running} error={error} />
+        {showFlame && (
+          <ReconFlameAura
+            state={state}
+            facing={facing}
+            running={running}
+            error={error}
+            enableFrontCanvas={false}
+            sphereOverlayMode="off"
+          />
+        )}
+        {figure}
       </div>
     );
   }

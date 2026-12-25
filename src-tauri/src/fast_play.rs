@@ -488,15 +488,9 @@ fn chrome_pwa_navigate(url: &str, attempts: u32) -> bool {
         if i > 0 {
             std::thread::sleep(std::time::Duration::from_millis(250));
         }
-        let out = std::process::Command::new("osascript")
-            .arg("-e")
-            .arg(CHROME_PWA_NAV_SCRIPT)
-            .arg(url)
-            .output();
-        if let Ok(o) = out {
-            if o.status.success() && String::from_utf8_lossy(&o.stdout).trim() == "ok" {
-                return true;
-            }
+        let _ = CHROME_PWA_NAV_SCRIPT;
+        if crate::chrome_user::navigate_yt_music_pwa(url) {
+            return true;
         }
     }
     false
@@ -537,6 +531,14 @@ pub fn open_watch(video_id: &str) -> Result<bool, String> {
                 if ok {
                     return Ok(true);
                 }
+            }
+            // YouTube Music.app is installed. Do not open a second copy in regular Chrome.
+            if web_app_kind(&app) == WebAppKind::ChromePwa {
+                let _ = std::process::Command::new("open").arg("-a").arg(&app).status();
+                return Err(
+                    "YouTube Music is installed, but Sidekix could not reach its window in your Google Chrome."
+                        .into(),
+                );
             }
         }
         crate::apps::open_url(&url)?;
